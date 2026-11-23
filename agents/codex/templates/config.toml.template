@@ -1,0 +1,37 @@
+# Codex Configuration Template (Nonsecret)
+# Machine-specific paths and secrets excluded.
+
+model = "gpt-6.2-sol"
+model_reasoning_effort = "medium"
+approvals_reviewer = "auto_review"
+
+[features]
+hooks = true
+multi_agent = true
+
+[agents]
+enabled = true
+max_concurrent_threads_per_session = 3
+default_subagent_model = "gpt-6-luna"
+default_subagent_reasoning_effort = "medium"
+
+[mcp_servers.serena]
+command = "serena"
+args = ["start-mcp-server", "--context=codex", "--project-from-cwd"]
+
+[mcp_servers.serena.tools.write_memory]
+approval_mode = "approve"
+
+[marketplaces.ponytail]
+source_type = "git"
+source = "https://github.com/DietrichGebert/ponytail.git"
+
+[plugins."ponytail@ponytail"]
+enabled = true
+
+[tui]
+screen_reader_detection_done = true
+
+[notice]
+hide_rate_limit_model_nudge = true
+hide_full_access_warning = true

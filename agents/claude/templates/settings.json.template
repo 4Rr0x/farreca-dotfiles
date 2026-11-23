@@ -1,0 +1,104 @@
+{
+  "skillListingMaxDescChars": 200,
+  "model": "sonnet",
+  "advisorModel": "opus",
+  "theme": "dark",
+  "preferredNotifChannel": "auto",
+  "remoteControlAtStartup": true,
+  "hooks": {
+    "TaskCompleted": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/usr/bin/python3 -I {{HOME}}/.claude/hooks/evidence_hook.py",
+            "timeout": 30
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "Agent",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/bin/sh -c '/usr/bin/python3 -I {{HOME}}/.claude/hooks/opus_gate.py || exit 2'",
+            "timeout": 10,
+            "onFailure": "block"
+          }
+        ]
+      },
+      {
+        "matcher": "mcp__serena__.*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/bin/sh -c '/usr/bin/python3 -I {{HOME}}/.claude/hooks/serena_guard.py || exit 2'",
+            "timeout": 20,
+            "onFailure": "block"
+          }
+        ]
+      }
+    ]
+  },
+  "statusLine": {
+    "type": "command",
+    "command": "bash {{HOME}}/.claude/scripts/statusline.sh"
+  },
+  "enabledPlugins": {
+    "ponytail@ponytail": true,
+    "ecc@ecc": true
+  },
+  "extraKnownMarketplaces": {
+    "ponytail": {
+      "source": {
+        "source": "github",
+        "repo": "DietrichGebert/ponytail"
+      }
+    },
+    "ecc": {
+      "source": {
+        "source": "github",
+        "repo": "affaan-m/everything-claude-code"
+      }
+    }
+  },
+  "pluginConfigs": {
+    "ponytail@ponytail": {
+      "options": {
+        "ledger": true,
+        "sendNames": true
+      }
+    },
+    "ecc@ecc": {
+      "options": {
+        "hooks_enabled": true,
+        "hook_profile": "standard"
+      }
+    }
+  },
+  "modelSettings": {
+    "claude-sonnet-5-5": {
+      "effortLevel": "medium"
+    }
+  },
+  "autoMode": {
+    "soft_deny": [
+      "$defaults"
+    ],
+    "environment": []
+  },
+  "spinnerVerbs": {
+    "mode": "append",
+    "verbs": [
+      "Using 200 IQ",
+      "Standing On Business",
+      "Consulting the Rubber Duck",
+      "Fixing the Fix of the Fix",
+      "Praying to the CI Gods",
+      "Searching for the Missing Semicolon",
+      "Asking Opus for Forgiveness"
+    ]
+  }
+}
