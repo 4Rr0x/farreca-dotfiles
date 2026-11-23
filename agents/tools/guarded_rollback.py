@@ -90,7 +90,7 @@ class GuardedRollbackEngine:
         self._validate_manifest_schema()
         self.permitted_roots = [
             str(Path(r).expanduser().resolve())
-            for r in self.manifest.get("permitted_roots", ["/home/arrox"])
+            for r in self.manifest.get("permitted_roots", [str(Path.home())])
         ]
         quarantine_raw = self.manifest.get("quarantine_directory", "~/.agent-configs-quarantine")
         self.quarantine_dir = str(Path(quarantine_raw).expanduser().resolve())

@@ -93,9 +93,9 @@ class SafeInstaller:
         self.scope = scope
         self.project = project
         self.project_roots = project_roots or {
-            "42_webserv": "/home/arrox/42_webserv",
-            "Agenda": "/home/arrox/Agenda",
-            "TenderOps": "/home/arrox/TenderOps",
+            "42_webserv": os.path.join(self.target_root, "42_webserv"),
+            "Agenda": os.path.join(self.target_root, "Agenda"),
+            "TenderOps": os.path.join(self.target_root, "TenderOps"),
         }
 
         self.manifest_path = os.path.join(self.target_root, MANIFEST_REL_PATH)

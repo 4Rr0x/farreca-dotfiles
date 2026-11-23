@@ -120,10 +120,21 @@ def evaluate_candidate(
         "proposed_scope": scope
     }
 
+def get_default_registry_path() -> str:
+    # 1. Check relative to repository root
+    repo_reg = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "registry.json"))
+    if os.path.isfile(repo_reg):
+        return repo_reg
+    # 2. Check installed system registry
+    user_reg = os.path.expanduser("~/.config/agent-quality/skills_registry.json")
+    if os.path.isfile(user_reg):
+        return user_reg
+    return repo_reg
+
 def main():
     parser = argparse.ArgumentParser(description="Evaluate a candidate solution for skill extraction.")
     parser.add_argument("--evidence", required=True, help="JSON file containing task evidence.")
-    parser.add_argument("--registry", default="/home/arrox/farreca-dotfiles/agents/skills/registry.json", help="Path to registry.json.")
+    parser.add_argument("--registry", default=get_default_registry_path(), help="Path to registry.json.")
     args = parser.parse_args()
 
     if not os.path.exists(args.evidence):
