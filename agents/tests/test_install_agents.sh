@@ -72,16 +72,16 @@ trap 'rm -rf "$BOX1"' EXIT
 [ -f "$BOX1/.claude/CLAUDE.md" ] || fail 1 ".claude/CLAUDE.md not created"
 [ -f "$BOX1/.config/agent-quality/dotfiles_manifest.json" ] || fail 1 "Manifest not created"
 MANIFEST_COUNT="$(python3 -c "import json; print(len(json.load(open('$BOX1/.config/agent-quality/dotfiles_manifest.json'))['artifacts']))")"
-[ "$MANIFEST_COUNT" -eq 25 ] || fail 1 "Expected 25 artifacts in manifest, got $MANIFEST_COUNT"
-pass 1 "Fresh installation succeeded (all 25 artifacts and manifest recorded)"
+[ "$MANIFEST_COUNT" -eq 26 ] || fail 1 "Expected 26 artifacts in manifest, got $MANIFEST_COUNT"
+pass 1 "Fresh installation succeeded (all 26 artifacts and manifest recorded)"
 
 # ------------------------------------------------------------------------------
 # Scenario 2: Idempotent Repeat Installation
 # ------------------------------------------------------------------------------
 OUTPUT_IDEM="$("$INSTALLER" --target-dir "$BOX1" --apply)"
 UP_COUNT="$(printf '%s\n' "$OUTPUT_IDEM" | grep -c '\[UP-TO-DATE\]' || true)"
-[ "$UP_COUNT" -eq 25 ] || fail 2 "Expected 25 UP-TO-DATE artifacts on repeat apply, got $UP_COUNT"
-pass 2 "Idempotent repeat installation verified (0 mutations, 25 up-to-date)"
+[ "$UP_COUNT" -eq 26 ] || fail 2 "Expected 26 UP-TO-DATE artifacts on repeat apply, got $UP_COUNT"
+pass 2 "Idempotent repeat installation verified (0 mutations, 26 up-to-date)"
 
 # ------------------------------------------------------------------------------
 # Scenario 3: Safe Managed Upgrade
@@ -389,7 +389,9 @@ rm -rf "$BOX21_PROJ" "$BOX21_ROOTS"
 # ------------------------------------------------------------------------------
 grep -q "disable-model-invocation: true" "$BOX1/.agents/skills/solution_to_skill/SKILL.md" || fail 22 "disable-model-invocation missing"
 grep -q "user-invocable: true" "$BOX1/.agents/skills/solution_to_skill/SKILL.md" || fail 22 "user-invocable missing"
-pass 22 "Global-manual invocation control (disable-model-invocation: true verified)"
+[ -f "$BOX1/.agents/skills/solution_to_skill/agents/openai.yaml" ] || fail 22 "agents/openai.yaml missing"
+grep -q "allow_implicit_invocation: false" "$BOX1/.agents/skills/solution_to_skill/agents/openai.yaml" || fail 22 "allow_implicit_invocation: false missing"
+pass 22 "Global-manual invocation control (Claude disable-model-invocation & Codex openai.yaml verified)"
 
 # ------------------------------------------------------------------------------
 # Scenario 23: Skill Extraction Deduplication (Agenda Concurrency Example)

@@ -1,0 +1,7 @@
+interface:
+  display_name: "Solution to Skill"
+  short_description: "Continuous learning workflow for verified solutions"
+  default_prompt: "Use $solution_to_skill to evaluate and extract reusable skills."
+
+policy:
+  allow_implicit_invocation: false

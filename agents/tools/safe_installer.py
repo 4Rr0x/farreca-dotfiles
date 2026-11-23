@@ -155,6 +155,14 @@ class SafeInstaller:
                                 sc_dest = f".agents/skills/{skill_id}/scripts/{sc}"
                                 result.append((sc_rel, sc_dest, 0o755, False, "global"))
 
+                        # Agent-specific platform configs (e.g. openai.yaml for Codex) if present
+                        agents_cfg_dir = os.path.join(skill_dir, "agents")
+                        if os.path.isdir(agents_cfg_dir):
+                            for ac in os.listdir(agents_cfg_dir):
+                                ac_rel = os.path.join(os.path.dirname(src), "agents", ac)
+                                ac_dest = f".agents/skills/{skill_id}/agents/{ac}"
+                                result.append((ac_rel, ac_dest, 0o644, False, "global"))
+
         # 2. Project skills
         if self.scope in ("projects", "all") or self.project:
             target_projects = [self.project] if self.project and self.project != "all" else list(self.project_roots.keys())
@@ -471,6 +479,18 @@ class SafeInstaller:
                         "target_type": item["target_type"],
                     }
                     executed.append(item["dest_rel"])
+                elif action == "SKIP":
+                    # Adopt existing matching file into baseline ledger if not yet recorded
+                    if item["dest_rel"] not in self.manifest["artifacts"]:
+                        self.manifest["artifacts"][item["dest_rel"]] = {
+                            "source_rel": item["source_rel"],
+                            "installed_sha256": item["desired_hash"],
+                            "installed_mode": item["mode"],
+                            "managed_since": now_iso,
+                            "last_updated": now_iso,
+                            "is_template": item["is_template"],
+                            "target_type": item["target_type"],
+                        }
 
             # 5. Save manifest atomically
             os.makedirs(os.path.dirname(self.manifest_path), exist_ok=True)
