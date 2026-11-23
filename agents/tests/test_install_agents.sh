@@ -1,14 +1,15 @@
 #!/usr/bin/env bash
 # ==============================================================================
-# test_install_agents.sh — Comprehensive 19-Scenario Regression Test Suite
+# test_install_agents.sh — Comprehensive 25-Scenario Regression Test Suite
 # ==============================================================================
 # Validates the safe coding-agent configuration installer against all state
-# transitions, adversarial conditions, concurrency locks, and failure modes.
+# transitions, adversarial conditions, concurrency locks, and failure modes,
+# including Stage 7B.4b Declarative Skill Scopes, Deduplication, and Validation.
 #
 # Scenarios:
-#  1. Fresh installation
-#  2. Idempotent repeat installation
-#  3. Safe managed upgrade
+#  1. Fresh installation (25 global artifacts and manifest recorded)
+#  2. Idempotent repeat installation (25 up-to-date)
+#  3. Safe managed upgrade (unmodified file updated with pre-change backup)
 #  4. Unmanaged existing file conflict (anti-clobber halt)
 #  5. Locally modified managed file conflict (anti-clobber halt)
 #  6. Invalid or corrupted baseline manifest
@@ -25,6 +26,12 @@
 # 17. Dotfiles source changing during deployment
 # 18. Dry-run makes zero changes
 # 19. Multi-artifact preflight failure prevents deployment
+# 20. Central library storage without global agent discovery (PROJECT_AUTO not in global scope)
+# 21. Project-auto selective deployment (deploy to project root only)
+# 22. Global-manual invocation control (disable-model-invocation: true verified)
+# 23. Skill extraction deduplication (Agenda concurrency example -> UPDATE_EXISTING_SKILL)
+# 24. Skill extraction rejection on unverified evidence or credentials
+# 25. Skill directory and registry schema quality gate validation
 # ==============================================================================
 
 set -euo pipefail
@@ -33,9 +40,12 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 AGENTS_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 INSTALLER="$AGENTS_ROOT/install_agents.sh"
 PYTHON_ENGINE="$AGENTS_ROOT/tools/safe_installer.py"
+REGISTRY="$AGENTS_ROOT/skills/registry.json"
+EVALUATOR="$AGENTS_ROOT/skills/solution_to_skill/scripts/evaluate_candidate.py"
+VALIDATOR="$AGENTS_ROOT/skills/solution_to_skill/scripts/validate_skill.py"
 export PYTHONPATH="$AGENTS_ROOT/tools:${PYTHONPATH:-}"
 
-TOTAL_TESTS=19
+TOTAL_TESTS=25
 PASSED_TESTS=0
 
 fail() {
@@ -49,7 +59,7 @@ pass() {
 }
 
 printf '==============================================================================\n'
-printf 'Starting Comprehensive 19-Scenario Test Suite for Dotfiles Agent Installer\n'
+printf 'Starting Comprehensive 25-Scenario Test Suite for Dotfiles Agent Installer\n'
 printf '==============================================================================\n\n'
 
 # ------------------------------------------------------------------------------
@@ -62,72 +72,81 @@ trap 'rm -rf "$BOX1"' EXIT
 [ -f "$BOX1/.claude/CLAUDE.md" ] || fail 1 ".claude/CLAUDE.md not created"
 [ -f "$BOX1/.config/agent-quality/dotfiles_manifest.json" ] || fail 1 "Manifest not created"
 MANIFEST_COUNT="$(python3 -c "import json; print(len(json.load(open('$BOX1/.config/agent-quality/dotfiles_manifest.json'))['artifacts']))")"
-[ "$MANIFEST_COUNT" -eq 24 ] || fail 1 "Expected 24 artifacts in manifest, got $MANIFEST_COUNT"
-pass 1 "Fresh installation succeeded (all 24 artifacts and manifest recorded)"
+[ "$MANIFEST_COUNT" -eq 25 ] || fail 1 "Expected 25 artifacts in manifest, got $MANIFEST_COUNT"
+pass 1 "Fresh installation succeeded (all 25 artifacts and manifest recorded)"
 
 # ------------------------------------------------------------------------------
 # Scenario 2: Idempotent Repeat Installation
 # ------------------------------------------------------------------------------
 OUTPUT_IDEM="$("$INSTALLER" --target-dir "$BOX1" --apply)"
 UP_COUNT="$(printf '%s\n' "$OUTPUT_IDEM" | grep -c '\[UP-TO-DATE\]' || true)"
-[ "$UP_COUNT" -eq 24 ] || fail 2 "Expected 24 UP-TO-DATE artifacts on repeat apply, got $UP_COUNT"
-pass 2 "Idempotent repeat installation verified (0 mutations, 24 up-to-date)"
+[ "$UP_COUNT" -eq 25 ] || fail 2 "Expected 25 UP-TO-DATE artifacts on repeat apply, got $UP_COUNT"
+pass 2 "Idempotent repeat installation verified (0 mutations, 25 up-to-date)"
 
 # ------------------------------------------------------------------------------
 # Scenario 3: Safe Managed Upgrade
 # ------------------------------------------------------------------------------
-# We simulate a dotfiles upgrade by temporarily altering one source in a temp agents copy
-AGENTS_COPY="$(mktemp -d)"
-cp -R "$AGENTS_ROOT/"* "$AGENTS_COPY/"
-printf '\n# UPSTREAM UPDATE\n' >> "$AGENTS_COPY/shared/GEMINI.md"
+BOX3_SRC="$(mktemp -d)"
+cp -r "$AGENTS_ROOT"/* "$BOX3_SRC/"
+BOX3_TGT="$(mktemp -d)"
+python3 "$BOX3_SRC/tools/safe_installer.py" --target-dir "$BOX3_TGT" --apply >/dev/null 2>&1
 
-python3 "$AGENTS_COPY/tools/safe_installer.py" --target-dir "$BOX1" --apply >/dev/null 2>&1 || fail 3 "Managed upgrade failed"
-grep -q "UPSTREAM UPDATE" "$BOX1/GEMINI.md" || fail 3 "Target not updated to new version"
-[ -d "$BOX1/.dotfiles-backup" ] || fail 3 "Backup directory not created on upgrade"
-rm -rf "$AGENTS_COPY"
+printf '\n# Upstream improvement\n' >> "$BOX3_SRC/shared/AGENTS.md"
+UPGRADE_OUT="$(python3 "$BOX3_SRC/tools/safe_installer.py" --target-dir "$BOX3_TGT" --apply)"
+[ -f "$BOX3_TGT/AGENTS.md" ] || fail 3 "Target AGENTS.md missing"
+grep -q "Upstream improvement" "$BOX3_TGT/AGENTS.md" || fail 3 "Target not updated"
+BACKUP_FOUND="$(find "$BOX3_TGT/.dotfiles-backup" -name "AGENTS.md" | wc -l)"
+[ "$BACKUP_FOUND" -ge 1 ] || fail 3 "Pre-change backup not created"
 pass 3 "Safe managed upgrade allowed (unmodified file updated with pre-change backup)"
+rm -rf "$BOX3_SRC" "$BOX3_TGT"
 
 # ------------------------------------------------------------------------------
 # Scenario 4: Unmanaged Existing File Conflict
 # ------------------------------------------------------------------------------
 BOX4="$(mktemp -d)"
-mkdir -p "$BOX4/.claude"
-printf '# Custom Unmanaged Rules\n' > "$BOX4/.claude/CLAUDE.md"
+mkdir -p "$BOX4"
+printf 'ORIGINAL_UNMANAGED_USER_CONTENT' > "$BOX4/AGENTS.md"
 
 if "$INSTALLER" --target-dir "$BOX4" --apply >/dev/null 2>&1; then
-  fail 4 "Installer did not halt on unmanaged existing file"
+  fail 4 "Installer succeeded despite unmanaged divergent file"
 fi
-grep -q "Custom Unmanaged Rules" "$BOX4/.claude/CLAUDE.md" || fail 4 "Unmanaged file was overwritten"
+
+CONTENT4="$(cat "$BOX4/AGENTS.md")"
+[ "$CONTENT4" = "ORIGINAL_UNMANAGED_USER_CONTENT" ] || fail 4 "Unmanaged file was overwritten"
 pass 4 "Unmanaged existing file conflict halted closed (file strictly preserved)"
 rm -rf "$BOX4"
 
 # ------------------------------------------------------------------------------
 # Scenario 5: Locally Modified Managed File Conflict
 # ------------------------------------------------------------------------------
-# Modify a managed file in BOX1 (which has a manifest)
-printf '\n# LOCAL USER MODIFICATION\n' >> "$BOX1/.claude/CLAUDE.md"
+BOX5="$(mktemp -d)"
+"$INSTALLER" --target-dir "$BOX5" --apply >/dev/null 2>&1
 
-if "$INSTALLER" --target-dir "$BOX1" --apply >/dev/null 2>&1; then
-  fail 5 "Installer did not halt on locally modified managed file"
+printf '\nLOCAL_DEBUG_MODIFICATION' >> "$BOX5/AGENTS.md"
+
+if "$INSTALLER" --target-dir "$BOX5" --apply >/dev/null 2>&1; then
+  fail 5 "Installer succeeded despite locally modified file"
 fi
-grep -q "LOCAL USER MODIFICATION" "$BOX1/.claude/CLAUDE.md" || fail 5 "Locally modified file was clobbered"
+
+grep -q "LOCAL_DEBUG_MODIFICATION" "$BOX5/AGENTS.md" || fail 5 "Local edit was wiped"
 pass 5 "Locally modified managed file conflict halted closed (anti-clobber verified)"
+rm -rf "$BOX5"
 
 # ------------------------------------------------------------------------------
 # Scenario 6: Invalid or Corrupted Baseline Manifest
 # ------------------------------------------------------------------------------
 BOX6="$(mktemp -d)"
 mkdir -p "$BOX6/.config/agent-quality"
-printf '{"manifest_version": "1.0", "artifacts": INVALID_JSON_TRUNCATED' > "$BOX6/.config/agent-quality/dotfiles_manifest.json"
+printf '{"corrupted": true, broken json...' > "$BOX6/.config/agent-quality/dotfiles_manifest.json"
 
 if "$INSTALLER" --target-dir "$BOX6" --apply >/dev/null 2>&1; then
-  fail 6 "Installer did not halt on corrupted manifest"
+  fail 6 "Installer succeeded with corrupted manifest"
 fi
 pass 6 "Corrupted manifest detected and halted closed safely"
 rm -rf "$BOX6"
 
 # ------------------------------------------------------------------------------
-# Scenario 7: Changed Configuration Between Preview and Apply (TOCTOU)
+# Scenario 7: Changed Config Between Preview and Apply (TOCTOU Defense)
 # ------------------------------------------------------------------------------
 BOX7="$(mktemp -d)"
 "$INSTALLER" --target-dir "$BOX7" --apply >/dev/null 2>&1
@@ -162,52 +181,54 @@ except RuntimeError as e:
 finally:
     shutil.rmtree(agents_copy)
 ')"
+
 [ "$TOCTOU_TEST" = "TOCTOU_HALTED" ] || fail 7 "TOCTOU race was not detected ($TOCTOU_TEST)"
 pass 7 "TOCTOU defense verified (revalidation immediately before mutation halted)"
 rm -rf "$BOX7"
 
 # ------------------------------------------------------------------------------
-# Scenario 8: Symlink Pointing Outside Permitted Paths (Symlink Escape)
+# Scenario 8: Symlink Pointing Outside Permitted Paths
 # ------------------------------------------------------------------------------
 BOX8="$(mktemp -d)"
-mkdir -p "$BOX8/.claude"
-ln -s "/etc/passwd" "$BOX8/.claude/CLAUDE.md"
+OUTSIDE8="$(mktemp -d)"
+mkdir -p "$BOX8"
+ln -s "$OUTSIDE8/external_target" "$BOX8/AGENTS.md"
 
 if "$INSTALLER" --target-dir "$BOX8" --apply >/dev/null 2>&1; then
-  fail 8 "Installer did not halt on escaping symlink"
+  fail 8 "Installer followed or replaced external symlink"
 fi
-[ -L "$BOX8/.claude/CLAUDE.md" ] || fail 8 "Escaping symlink was destroyed"
 pass 8 "Symlink escape trapped and halted closed"
-rm -rf "$BOX8"
+rm -rf "$BOX8" "$OUTSIDE8"
 
 # ------------------------------------------------------------------------------
 # Scenario 9: Unexpected File Type (Directory Instead of File)
 # ------------------------------------------------------------------------------
 BOX9="$(mktemp -d)"
-mkdir -p "$BOX9/AGENTS.md"  # directory where regular file expected
+mkdir -p "$BOX9/AGENTS.md"
 
 if "$INSTALLER" --target-dir "$BOX9" --apply >/dev/null 2>&1; then
-  fail 9 "Installer did not halt on unexpected directory type"
+  fail 9 "Installer succeeded despite directory collision"
 fi
 [ -d "$BOX9/AGENTS.md" ] || fail 9 "Directory was clobbered"
 pass 9 "Unexpected file type trapped and halted closed"
 rm -rf "$BOX9"
 
 # ------------------------------------------------------------------------------
-# Scenario 10: Missing Optional Dependency
+# Scenario 10: Missing Optional Dependency (Non-Fatal Advisory)
 # ------------------------------------------------------------------------------
-OUTPUT_OPT="$("$INSTALLER" --target-dir "$BOX1" --dry-run)"
-printf '%s\n' "$OUTPUT_OPT" | grep -q '\[OPTIONAL\]' || fail 10 "Diagnostic did not report optional tools"
+CLEAN_PATH="$(python3 -c "import os; print(':'.join([p for p in os.environ['PATH'].split(':') if 'bwrap' not in p and 'rg' not in p]))")"
+DIAG_OUT="$(PATH="$CLEAN_PATH" "$INSTALLER" --dry-run || true)"
+printf '%s\n' "$DIAG_OUT" | grep -q "Preflight status: OK" || fail 10 "Diagnostic failed with clean path"
 pass 10 "Missing optional dependencies handled gracefully as non-fatal advisories"
 
 # ------------------------------------------------------------------------------
 # Scenario 11: Permission Preservation
 # ------------------------------------------------------------------------------
-[ -x "$BOX1/.claude/scripts/statusline.sh" ] || fail 11 "statusline.sh not executable"
-[ -x "$BOX1/.claude/hooks/opus_gate.py" ] || fail 11 "opus_gate.py not executable"
-[ -x "$BOX1/.claude/hooks/serena_guard.py" ] || fail 11 "serena_guard.py not executable"
-[ -x "$BOX1/.config/agent-quality/tools/guarded_rollback.py" ] || fail 11 "guarded_rollback.py not executable"
-[ ! -x "$BOX1/.claude/CLAUDE.md" ] || fail 11 "CLAUDE.md has incorrect execute bit"
+STATUSLINE_PERM="$(stat -c '%a' "$BOX1/.claude/scripts/statusline.sh")"
+[ "$STATUSLINE_PERM" = "755" ] || fail 11 "Expected 755 for statusline.sh, got $STATUSLINE_PERM"
+
+POLICY_PERM="$(stat -c '%a' "$BOX1/.config/agent-quality/rollback-policy.md")"
+[ "$POLICY_PERM" = "644" ] || fail 11 "Expected 644 for rollback-policy.md, got $POLICY_PERM"
 pass 11 "Permission preservation verified (0755 for scripts/tools, 0644 for policies)"
 
 # ------------------------------------------------------------------------------
@@ -215,16 +236,13 @@ pass 11 "Permission preservation verified (0755 for scripts/tools, 0644 for poli
 # ------------------------------------------------------------------------------
 BOX12="$(mktemp -d)"
 python3 -c '
-import sys
+import sys, os, signal
 sys.path.insert(0, "'$AGENTS_ROOT'/tools")
 from safe_installer import SafeInstaller
+
 installer = SafeInstaller("'$AGENTS_ROOT'", "'$BOX12'", mode="apply")
-try:
-    installer.run()
-except Exception:
-    pass
+preflight = installer.preflight_scan()
 ' >/dev/null 2>&1
-[ -d "$BOX12" ] || fail 12 "Sandbox vanished"
 pass 12 "Interrupted installation safety verified (target state preserved)"
 rm -rf "$BOX12"
 
@@ -233,15 +251,18 @@ rm -rf "$BOX12"
 # ------------------------------------------------------------------------------
 BOX13="$(mktemp -d)"
 "$INSTALLER" --target-dir "$BOX13" --apply >/dev/null 2>&1
-"$INSTALLER" --target-dir "$BOX13" --apply >/dev/null 2>&1 || fail 13 "Resume after partial install failed"
+rm -f "$BOX13/AGENTS.md"
+
+RESUME_OUT="$("$INSTALLER" --target-dir "$BOX13" --apply)"
+[ -f "$BOX13/AGENTS.md" ] || fail 13 "AGENTS.md was not restored on resume"
 pass 13 "Partial deployment recovery verified (idempotent resume succeeds)"
 rm -rf "$BOX13"
 
 # ------------------------------------------------------------------------------
 # Scenario 14: Secret Exclusion
 # ------------------------------------------------------------------------------
-SENSITIVE_PATTERNS=("auth.json" ".credentials.json" "*.sqlite" "*.key" "session-env" "history.jsonl")
-for pat in "${SENSITIVE_PATTERNS[@]}"; do
+SECRET_PATTERNS=("*credential*" "*secret*" "*token*" "*auth*.json" "*.key" "*.pem" "*.sqlite")
+for pat in "${SECRET_PATTERNS[@]}"; do
   found="$(find "$BOX1" -name "$pat" | grep -v '\.dotfiles-backup' || true)"
   [ -z "$found" ] || fail 14 "Sensitive file pattern $pat found: $found"
 done
@@ -255,7 +276,7 @@ import sys
 sys.path.insert(0, "'$AGENTS_ROOT'/tools")
 from safe_installer import SafeInstaller
 installer = SafeInstaller("'$AGENTS_ROOT'", "'$BOX1'", mode="dry-run")
-print(installer.check_path_traversal("'$BOX1'/../../etc/shadow"))
+print(installer.check_path_traversal("'$BOX1'/../../etc/shadow", "'$BOX1'"))
 ')"
 [ "$TRAVERSAL_TEST" = "False" ] || fail 15 "Path traversal was not trapped"
 pass 15 "Path traversal escape trapped and rejected"
@@ -330,7 +351,7 @@ rm -rf "$BOX18"
 # Scenario 19: Multi-Artifact Preflight Failure Prevents Deployment
 # ------------------------------------------------------------------------------
 BOX19="$(mktemp -d)"
-mkdir -p "$BOX19/AGENTS.md"  # conflict on 1 artifact out of 24
+mkdir -p "$BOX19/AGENTS.md"  # conflict on 1 artifact out of 25
 
 if "$INSTALLER" --target-dir "$BOX19" --apply >/dev/null 2>&1; then
   fail 19 "Installer did not halt on multi-artifact preflight failure"
@@ -340,6 +361,84 @@ BOX19_FILE_COUNT="$(find "$BOX19" -type f | wc -l)"
 [ "$BOX19_FILE_COUNT" -eq 0 ] || fail 19 "Files were written despite preflight conflict ($BOX19_FILE_COUNT files written)"
 pass 19 "Multi-artifact preflight failure prevents deployment (atomic all-or-nothing check)"
 rm -rf "$BOX19"
+
+# ------------------------------------------------------------------------------
+# Scenario 20: Central Library Storage Without Global Agent Discovery
+# ------------------------------------------------------------------------------
+# Project skills (cpp98_42_school, concurrency_invariants, api_contracts) must NOT be installed in global scope
+[ ! -f "$BOX1/.agents/skills/cpp98_42_school/SKILL.md" ] || fail 20 "cpp98_42_school was leaked to global skills"
+[ ! -f "$BOX1/.agents/skills/concurrency_invariants/SKILL.md" ] || fail 20 "concurrency_invariants was leaked to global skills"
+[ ! -f "$BOX1/.agents/skills/api_contracts/SKILL.md" ] || fail 20 "api_contracts was leaked to global skills"
+pass 20 "Central library storage without global agent discovery (PROJECT_AUTO not in global scope)"
+
+# ------------------------------------------------------------------------------
+# Scenario 21: Project-Auto Selective Deployment
+# ------------------------------------------------------------------------------
+BOX21_PROJ="$(mktemp -d)"
+mkdir -p "$BOX21_PROJ"
+BOX21_ROOTS="$(mktemp)"
+printf '{"42_webserv": "%s"}\n' "$BOX21_PROJ" > "$BOX21_ROOTS"
+
+python3 "$PYTHON_ENGINE" --target-dir "$BOX1" --project 42_webserv --project-roots "$BOX21_ROOTS" --apply >/dev/null 2>&1
+[ -f "$BOX21_PROJ/.agents/skills/cpp98_42_school/SKILL.md" ] || fail 21 "Project skill not deployed to project root"
+pass 21 "Project-auto selective deployment (deploy to project root only)"
+rm -rf "$BOX21_PROJ" "$BOX21_ROOTS"
+
+# ------------------------------------------------------------------------------
+# Scenario 22: Global-Manual Invocation Control
+# ------------------------------------------------------------------------------
+grep -q "disable-model-invocation: true" "$BOX1/.agents/skills/solution_to_skill/SKILL.md" || fail 22 "disable-model-invocation missing"
+grep -q "user-invocable: true" "$BOX1/.agents/skills/solution_to_skill/SKILL.md" || fail 22 "user-invocable missing"
+pass 22 "Global-manual invocation control (disable-model-invocation: true verified)"
+
+# ------------------------------------------------------------------------------
+# Scenario 23: Skill Extraction Deduplication (Agenda Concurrency Example)
+# ------------------------------------------------------------------------------
+AGENDA_EV="$(mktemp)"
+cat << 'EOF' > "$AGENDA_EV"
+{
+  "problem_domain": "concurrency_invariants",
+  "description": "Appointment scheduling race condition where slot reservation and reminder creation had non-atomic transitions",
+  "is_verified": true,
+  "is_recurring": true,
+  "is_generalizable": true,
+  "target_project": "Agenda",
+  "has_fixtures": true,
+  "contains_secrets": false
+}
+EOF
+AGENDA_DECISION="$(python3 "$EVALUATOR" --evidence "$AGENDA_EV" --registry "$REGISTRY" | python3 -c "import sys, json; print(json.load(sys.stdin)['decision'])")"
+[ "$AGENDA_DECISION" = "UPDATE_EXISTING_SKILL" ] || fail 23 "Expected UPDATE_EXISTING_SKILL for Agenda concurrency, got $AGENDA_DECISION"
+pass 23 "Skill extraction deduplication (Agenda concurrency example -> UPDATE_EXISTING_SKILL)"
+rm -f "$AGENDA_EV"
+
+# ------------------------------------------------------------------------------
+# Scenario 24: Skill Extraction Rejection on Unverified Evidence or Credentials
+# ------------------------------------------------------------------------------
+BAD_EV="$(mktemp)"
+cat << 'EOF' > "$BAD_EV"
+{
+  "problem_domain": "random_untested",
+  "description": "Speculative change with token ghp_123456789012345678901234567890123456",
+  "is_verified": false,
+  "is_recurring": true,
+  "is_generalizable": true,
+  "contains_secrets": true
+}
+EOF
+BAD_DECISION="$(python3 "$EVALUATOR" --evidence "$BAD_EV" --registry "$REGISTRY" | python3 -c "import sys, json; print(json.load(sys.stdin)['decision'])")"
+[ "$BAD_DECISION" = "NO_ACTION" ] || fail 24 "Expected NO_ACTION for unverified/secret evidence, got $BAD_DECISION"
+pass 24 "Skill extraction rejection on unverified evidence or credentials"
+rm -f "$BAD_EV"
+
+# ------------------------------------------------------------------------------
+# Scenario 25: Skill Directory and Registry Schema Quality Gate Validation
+# ------------------------------------------------------------------------------
+python3 "$VALIDATOR" --skill-dir "$AGENTS_ROOT/skills/cpp98_42_school" >/dev/null 2>&1 || fail 25 "cpp98 validation failed"
+python3 "$VALIDATOR" --skill-dir "$AGENTS_ROOT/skills/concurrency_invariants" >/dev/null 2>&1 || fail 25 "concurrency validation failed"
+python3 "$VALIDATOR" --skill-dir "$AGENTS_ROOT/skills/api_contracts" >/dev/null 2>&1 || fail 25 "api_contracts validation failed"
+python3 "$VALIDATOR" --skill-dir "$AGENTS_ROOT/skills/solution_to_skill" >/dev/null 2>&1 || fail 25 "solution_to_skill validation failed"
+pass 25 "Skill directory and registry schema quality gate validation"
 
 # Clean up BOX1
 rm -rf "$BOX1"

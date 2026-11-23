@@ -1,0 +1,81 @@
+{
+  "version": "1.0.0",
+  "updated_at": "2026-11-23T16:30:00Z",
+  "description": "Authoritative declarative registry for Harness² portable coding-agent skills",
+  "scopes": {
+    "GLOBAL_AUTO": "Skills broadly useful across all projects, installed globally, automatically discoverable.",
+    "GLOBAL_MANUAL": "Reusable skills installed globally or available on demand, but locked to deliberate user invocation (disable-model-invocation: true).",
+    "PROJECT_AUTO": "Skills installed into designated project directories, automatically discoverable only when working in that project.",
+    "PROJECT_MANUAL": "Specialized project procedures requiring deliberate invocation, not automatically suggested."
+  },
+  "skills": [
+    {
+      "id": "cpp98_42_school",
+      "canonical_source": "skills/cpp98_42_school/SKILL.md",
+      "version": "1.1.0",
+      "description": "Enforces strict ISO C++98 standard and 42 School subject constraints. Use when implementing, refactoring, or reviewing code in 42_webserv or any 42 School C++ project.",
+      "scope": "PROJECT_AUTO",
+      "eligible_agents": ["claude", "codex", "agy"],
+      "eligible_projects": ["42_webserv"],
+      "activation_intent": "C++98 strict compliance and 42 School subject constraint enforcement",
+      "allow_auto_invocation": true,
+      "disable_model_invocation": false,
+      "dependencies": ["c++"],
+      "security_classification": "read_only_guidance",
+      "verification_requirements": ["syntax_check", "ast_review"],
+      "owner": "Webserv Systems Engineering",
+      "maintenance_status": "active"
+    },
+    {
+      "id": "concurrency_invariants",
+      "canonical_source": "skills/concurrency_invariants/SKILL.md",
+      "version": "1.1.0",
+      "description": "Systems engineering skill for verifying synchronization, atomicity boundaries, clock sampling, and concurrent state invariants in appointment scheduling, reminder state transitions, DB transactions, worker concurrency, and lease management. Trigger only when modifying concurrent state, scheduling transactions, or lifecycle transitions.",
+      "scope": "PROJECT_AUTO",
+      "eligible_agents": ["claude", "codex", "agy"],
+      "eligible_projects": ["Agenda"],
+      "activation_intent": "Concurrency, state machine transitions, transactions, and lease management invariants",
+      "allow_auto_invocation": true,
+      "disable_model_invocation": false,
+      "dependencies": ["python3", "postgres"],
+      "security_classification": "safe_systems_guidance",
+      "verification_requirements": ["concurrency_invariants_check", "syntax_check"],
+      "owner": "Agenda Backend Engineering",
+      "maintenance_status": "active"
+    },
+    {
+      "id": "api_contracts",
+      "canonical_source": "skills/api_contracts/SKILL.md",
+      "version": "1.1.0",
+      "description": "Systems engineering skill for verifying public interface contracts, defensive boundary validation, exception hierarchies, and canonical serialization standards. Trigger only when designing or modifying API boundaries, schema validation, data serialization, or external integrations (BASE, TED, IMPIC).",
+      "scope": "PROJECT_AUTO",
+      "eligible_agents": ["claude", "codex", "agy"],
+      "eligible_projects": ["TenderOps"],
+      "activation_intent": "Defensive boundary validation, serialization standards, and schema contracts",
+      "allow_auto_invocation": true,
+      "disable_model_invocation": false,
+      "dependencies": ["python3", "pydantic"],
+      "security_classification": "safe_systems_guidance",
+      "verification_requirements": ["type_boundary_screening", "syntax_check"],
+      "owner": "TenderOps API Architecture",
+      "maintenance_status": "active"
+    },
+    {
+      "id": "solution_to_skill",
+      "canonical_source": "skills/solution_to_skill/SKILL.md",
+      "version": "1.0.0",
+      "description": "Evaluates whether a successfully verified engineering solution or critical bug remediation warrants distillation into a reusable, cross-project or project-scoped skill. Trigger only on explicit user request or when a complex, recurring systems problem has been definitively resolved.",
+      "scope": "GLOBAL_MANUAL",
+      "eligible_agents": ["claude", "codex", "agy"],
+      "eligible_projects": ["*"],
+      "activation_intent": "Continuous learning: evaluate, distill, and validate reusable engineering solutions into skills",
+      "allow_auto_invocation": false,
+      "disable_model_invocation": true,
+      "dependencies": ["python3"],
+      "security_classification": "administrative_guidance",
+      "verification_requirements": ["10_filter_evaluation", "deduplication_check", "schema_validation"],
+      "owner": "Harness2 Platform Team",
+      "maintenance_status": "active"
+    }
+  ]
+}
