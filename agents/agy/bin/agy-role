@@ -1,167 +1,338 @@
-#!/usr/bin/env bash
-# Launch AGY with deterministic, fail-closed Hydrogen role + reasoning effort selection.
-# Usage: agy-role <researcher|implementer-lite|implementer|planner|reviewer> [agy flags...]
-set -euo pipefail
+#!/usr/bin/python3 -I
+"""Launch AGY with deterministic, fail-closed Hydrogen role, model, effort, and settings.
 
-usage() {
-  echo "Usage: $(basename "$0") <researcher|implementer-lite|implementer|planner|reviewer> [agy args...]" >&2
+Usage: agy-role <researcher|implementer-lite|implementer|planner|reviewer> [supported agy flags...]
+"""
+import json
+import os
+import stat
+import sys
+
+ROLE_CONFIG = {
+    "researcher": ("gemini-4-hydrogen-low", "low", True),
+    "implementer-lite": ("gemini-4-hydrogen-medium", "medium", False),
+    "implementer": ("gemini-4-hydrogen-high", "high", False),
+    "planner": ("gemini-4-hydrogen-xhigh", "xhigh", True),
+    "reviewer": ("gemini-4-hydrogen-xhigh", "xhigh", True),
 }
 
-if [ $# -lt 1 ]; then
-  usage
-  exit 2
-fi
+DELEGATION_DENY_RULES = (
+    "invoke_subagent(*)",
+    "define_subagent(*)",
+    "manage_subagents(*)",
+    "run_workflow(*)",
+    "swarm(*)",
+)
 
-ROLE="$1"
-shift
+READONLY_DENY_RULES = (
+    "write_file(*)",
+    "edit_file(*)",
+    "write_to_file(*)",
+    "replace_file_content(*)",
+    "multi_replace_file_content(*)",
+    "sed_file(*)",
+    "notebook_edit(*)",
+    "mcp(serena/create_text_file)",
+    "mcp(serena/replace_content)",
+    "mcp(serena/replace_in_files)",
+    "mcp(serena/replace_symbol_body)",
+    "mcp(serena/insert_after_symbol)",
+    "mcp(serena/insert_before_symbol)",
+    "mcp(serena/delete_lines)",
+    "mcp(serena/replace_lines)",
+    "mcp(serena/insert_at_line)",
+    "mcp(serena/write_memory)",
+    "mcp(serena/edit_memory)",
+    "mcp(serena/delete_memory)",
+    "mcp(serena/rename_memory)",
+    "mcp(serena/rename_symbol)",
+    "mcp(serena/safe_delete_symbol)",
+    "mcp(serena/execute_shell_command)",
+    "mcp(serena/onboarding)",
+    "mcp(serena/activate_project)",
+    "mcp(serena/remove_project)",
+    "mcp(serena/open_dashboard)",
+    "mcp(serena/restart_language_server)",
+    "mcp(serena/serena_repl)",
+    "mcp(serena/jetbrains_move)",
+    "mcp(serena/jetbrains_safe_delete)",
+    "mcp(serena/jetbrains_rename)",
+    "mcp(serena/jetbrains_debug)",
+) + DELEGATION_DENY_RULES
 
-case "$ROLE" in
-  researcher)       EFFORT="low" ;;
-  implementer-lite) EFFORT="medium" ;;
-  implementer)      EFFORT="high" ;;
-  planner)          EFFORT="xhigh" ;;
-  reviewer)         EFFORT="xhigh" ;;
-  -h|--help)
-    usage
-    exit 0
-    ;;
-  *)
-    echo "Error: Unknown role '$ROLE'. Valid roles: researcher, implementer-lite, implementer, planner, reviewer" >&2
-    exit 2
-    ;;
-esac
-
-MODEL="gemini-4-hydrogen-$EFFORT"
-case "$MODEL" in
-  gemini-4-hydrogen-low|gemini-4-hydrogen-medium|gemini-4-hydrogen-high|gemini-4-hydrogen-xhigh) ;;
-  *)
-    echo "Error: Unsupported Hydrogen model identifier '$MODEL' (expected gemini-4-hydrogen-{low,medium,high,xhigh})." >&2
-    exit 2
-    ;;
-esac
-
-READONLY_DENY_JSON='[
-  "write_file(*)",
-  "edit_file(*)",
-  "mcp(serena/create_text_file)",
-  "mcp(serena/replace_content)",
-  "mcp(serena/replace_in_files)",
-  "mcp(serena/replace_symbol_body)",
-  "mcp(serena/insert_after_symbol)",
-  "mcp(serena/insert_before_symbol)",
-  "mcp(serena/delete_lines)",
-  "mcp(serena/replace_lines)",
-  "mcp(serena/insert_at_line)",
-  "mcp(serena/write_memory)",
-  "mcp(serena/edit_memory)",
-  "mcp(serena/delete_memory)",
-  "mcp(serena/rename_memory)",
-  "mcp(serena/rename_symbol)",
-  "mcp(serena/safe_delete_symbol)",
-  "mcp(serena/execute_shell_command)",
-  "mcp(serena/onboarding)",
-  "mcp(serena/activate_project)",
-  "mcp(serena/remove_project)",
-  "mcp(serena/open_dashboard)",
-  "mcp(serena/restart_language_server)",
-  "mcp(serena/serena_repl)",
-  "mcp(serena/jetbrains_move)",
-  "mcp(serena/jetbrains_safe_delete)",
-  "mcp(serena/jetbrains_rename)",
-  "mcp(serena/jetbrains_debug)"
-]'
-
-is_restricted_role() {
-  case "$1" in
-    researcher|planner|reviewer) return 0 ;;
-    *) return 1 ;;
-  esac
+# Explicit allowlist matching AGY 1.5.16 Go flag grammar (-flag / --flag, =val / separate val).
+PINNED_FLAGS = {"agent", "model", "effort"}
+HELP_FLAGS = {"h", "help"}
+BOOL_FLAGS = {
+    "c",
+    "continue",
+    "disable-slash-commands",
+    "new-project",
+    "sandbox",
 }
+VALUE_FLAGS = {
+    "p",
+    "print",
+    "prompt",
+    "i",
+    "prompt-interactive",
+    "print-timeout",
+    "output-format",
+    "input-format",
+    "json-schema",
+    "r",
+    "resume",
+    "conversation",
+    "add-dir",
+    "project",
+    "log-file",
+}
+SETTINGS_FLAG = "settings"
+GO_BOOL_VALUES = {
+    "1", "0", "t", "f", "T", "F", "true", "false", "TRUE", "FALSE", "True", "False"
+}
+ALLOWED_SETTINGS_TOP_KEYS = {"colorScheme", "useTerminalCursor", "permissions"}
+ALLOWED_PERMISSIONS_KEYS = {"deny"}
 
-CALLER_SETTINGS=""
-FORWARD_ARGS=()
-PAST_END_OF_FLAGS=false
 
-while [ $# -gt 0 ]; do
-  arg="$1"
-  if [ "$PAST_END_OF_FLAGS" = true ]; then
-    FORWARD_ARGS+=("$arg")
-    shift
-    continue
-  fi
-  case "$arg" in
-    --)
-      PAST_END_OF_FLAGS=true
-      FORWARD_ARGS+=("$arg")
-      shift
-      ;;
-    --model|--model=*|--effort|--effort=*|--agent|--agent=*)
-      echo "Error: Conflicting flag '$arg' rejected. Role '$ROLE' enforces --agent $ROLE --model $MODEL --effort $EFFORT." >&2
-      exit 2
-      ;;
-    --settings)
-      if [ $# -lt 2 ]; then
-        echo "Error: --settings requires an argument." >&2
-        exit 2
-      fi
-      if is_restricted_role "$ROLE"; then
-        CALLER_SETTINGS="$2"
-      else
-        FORWARD_ARGS+=("$1" "$2")
-      fi
-      shift 2
-      ;;
-    --settings=*)
-      if is_restricted_role "$ROLE"; then
-        CALLER_SETTINGS="${arg#--settings=}"
-      else
-        FORWARD_ARGS+=("$arg")
-      fi
-      shift
-      ;;
-    *)
-      FORWARD_ARGS+=("$arg")
-      shift
-      ;;
-  esac
-done
+def usage(stream=sys.stderr) -> None:
+    prog = os.path.basename(sys.argv[0]) if sys.argv else "agy-role"
+    stream.write(
+        f"Usage: {prog} <researcher|implementer-lite|implementer|planner|reviewer> [options]\n"
+        "Supported options:\n"
+        "  -p, --print, --prompt <text>       Run single prompt non-interactively\n"
+        "  -i, --prompt-interactive <text>    Run initial prompt interactively\n"
+        "  --print-timeout <duration>         Timeout for print mode\n"
+        "  --output-format <text|json|stream-json>\n"
+        "  --input-format <text|stream-json>\n"
+        "  --json-schema <schema-or-path>\n"
+        "  --disable-slash-commands\n"
+        "  -c, --continue\n"
+        "  -r, --resume, --conversation <id>\n"
+        "  --add-dir <dir>                    Add workspace directory (repeatable)\n"
+        "  --project <id-or-name>\n"
+        "  --new-project\n"
+        "  --log-file <path>\n"
+        "  --sandbox\n"
+        "  --settings <json-or-file>          Restricted to colorScheme, useTerminalCursor, permissions.deny\n"
+        "  -h, --help                         Show this help\n"
+    )
 
-EXTRA_ARGS=()
-if is_restricted_role "$ROLE"; then
-  MERGED_SETTINGS="$(python3 - "$READONLY_DENY_JSON" "$CALLER_SETTINGS" << 'PY'
-import json, os, sys
 
-deny_rules = json.loads(sys.argv[1])
-caller_raw = sys.argv[2]
-data = {}
-if caller_raw:
-    if os.path.isfile(caller_raw):
-        with open(caller_raw, "r", encoding="utf-8") as f:
-            data = json.load(f)
-    else:
-        data = json.loads(caller_raw)
-    if not isinstance(data, dict):
-        raise ValueError("--settings must be a JSON object")
+def fail(msg: str, code: int = 2) -> None:
+    sys.stderr.write(f"Error: {msg}\n")
+    sys.exit(code)
 
-perms = data.setdefault("permissions", {})
-if not isinstance(perms, dict):
-    raise ValueError("permissions must be a JSON object")
-existing_deny = perms.get("deny", [])
-if not isinstance(existing_deny, list):
-    raise ValueError("permissions.deny must be a list")
-for r in deny_rules:
-    if r not in existing_deny:
-        existing_deny.append(r)
-perms["deny"] = existing_deny
-print(json.dumps(data, separators=(",", ":")))
-PY
-  )" || {
-    echo "Error: Failed to parse/merge --settings JSON for read-only role '$ROLE'." >&2
-    exit 2
-  }
-  EXTRA_ARGS+=("--settings" "$MERGED_SETTINGS")
-fi
 
-AGY_CMD="${AGY_BIN:-agy}"
-export AGY_ROLE="$ROLE"
-exec "$AGY_CMD" --agent "$ROLE" --model "$MODEL" --effort "$EFFORT" "${EXTRA_ARGS[@]}" "${FORWARD_ARGS[@]}"
+def _split_flag(token: str):
+    if token.startswith("---"):
+        fail(f"bad flag syntax '{token}'.")
+    body = token[2:] if token.startswith("--") else token[1:]
+    if not body:
+        fail(f"bad flag syntax '{token}'.")
+    if "=" in body:
+        name, val = body.split("=", 1)
+        if not name:
+            fail(f"bad flag syntax '{token}'.")
+        return name, True, val
+    return body, False, None
+
+
+def _validate_value_flag(name: str, val: str) -> None:
+    if name == "output-format" and val not in ("text", "json", "stream-json"):
+        fail(f"unsupported --output-format '{val}' (expected text, json, or stream-json).")
+    if name == "input-format" and val not in ("text", "stream-json"):
+        fail(f"unsupported --input-format '{val}' (expected text or stream-json).")
+    if name == "print-timeout" and not val.strip():
+        fail("--print-timeout requires a non-empty duration.")
+
+
+def parse_args(argv: list[str]):
+    if len(argv) < 2:
+        usage(sys.stderr)
+        sys.exit(2)
+
+    role = argv[1]
+    if role in ("-h", "--h", "-help", "--help"):
+        usage(sys.stdout)
+        sys.exit(0)
+
+    if role not in ROLE_CONFIG:
+        fail(
+            f"Unknown role '{role}'. Valid roles: researcher, implementer-lite, implementer, planner, reviewer"
+        )
+
+    model, effort, restricted = ROLE_CONFIG[role]
+    rest = argv[2:]
+    forwarded: list[str] = []
+    caller_settings_raw: str | None = None
+
+    i = 0
+    while i < len(rest):
+        arg = rest[i]
+        if arg == "--":
+            if i + 1 < len(rest):
+                fail(
+                    f"unexpected arguments after '--' ({rest[i + 1]!r}); "
+                    "AGY 1.5.16 rejects positional arguments. Pass prompts via -p/--print/--prompt or -i/--prompt-interactive."
+                )
+            forwarded.append("--")
+            break
+
+        if not arg.startswith("-") or arg == "-":
+            fail(f"unexpected positional argument or subcommand '{arg}'.")
+
+        name, has_eq, attached_val = _split_flag(arg)
+
+        if name in HELP_FLAGS:
+            if has_eq and attached_val not in GO_BOOL_VALUES:
+                fail(f"invalid boolean value '{attached_val}' for flag '{arg}'.")
+            usage(sys.stdout)
+            sys.exit(0)
+
+        if name in PINNED_FLAGS:
+            fail(
+                f"Conflicting flag '{arg}' rejected. Role '{role}' enforces --agent {role} --model {model} --effort {effort}."
+            )
+
+        if name in BOOL_FLAGS:
+            if has_eq and attached_val not in GO_BOOL_VALUES:
+                fail(f"invalid boolean value '{attached_val}' for flag '{arg}'.")
+            forwarded.append(arg)
+            i += 1
+            continue
+
+        if name == SETTINGS_FLAG:
+            if caller_settings_raw is not None:
+                fail("Duplicate settings argument rejected; pass --settings at most once.")
+            if has_eq:
+                val = attached_val
+                i += 1
+            else:
+                if i + 1 >= len(rest):
+                    fail(f"flag '{arg}' requires an argument.")
+                val = rest[i + 1]
+                i += 2
+            if not val:
+                fail(f"flag '{arg}' requires a non-empty JSON object or regular file path.")
+            caller_settings_raw = val
+            continue
+
+        if name in VALUE_FLAGS:
+            if has_eq:
+                _validate_value_flag(name, attached_val)
+                forwarded.append(arg)
+                i += 1
+            else:
+                if i + 1 >= len(rest):
+                    fail(f"flag '{arg}' requires an argument.")
+                val = rest[i + 1]
+                _validate_value_flag(name, val)
+                forwarded.extend((arg, val))
+                i += 2
+            continue
+
+        fail(f"unsupported or unknown flag '{arg}'.")
+
+    return role, model, effort, restricted, caller_settings_raw, forwarded
+
+
+def load_and_merge_settings(caller_raw: str | None, restricted: bool) -> str:
+    data: dict = {}
+    if caller_raw is not None:
+        if caller_raw.lstrip().startswith("{"):
+            raw_text = caller_raw
+        else:
+            try:
+                st = os.stat(caller_raw)
+            except OSError as exc:
+                fail(f"cannot read --settings file '{caller_raw}': {exc.strerror or exc}.")
+            if not stat.S_ISREG(st.st_mode):
+                fail(f"--settings path '{caller_raw}' is not a regular file.")
+            try:
+                with open(caller_raw, "r", encoding="utf-8") as f:
+                    raw_text = f.read()
+            except OSError as exc:
+                fail(f"failed reading --settings file '{caller_raw}': {exc.strerror or exc}.")
+
+        try:
+            parsed = json.loads(raw_text)
+        except json.JSONDecodeError as exc:
+            fail(f"malformed --settings JSON: {exc}.")
+        if not isinstance(parsed, dict):
+            fail("--settings must decode to a JSON object.")
+
+        unsupported_keys = sorted(set(parsed.keys()) - ALLOWED_SETTINGS_TOP_KEYS)
+        if unsupported_keys:
+            fail(
+                f"unsupported or protected setting key(s) rejected: {', '.join(unsupported_keys)}."
+            )
+
+        if "colorScheme" in parsed:
+            cs = parsed["colorScheme"]
+            if not isinstance(cs, str) or not cs.strip():
+                fail("settings.colorScheme must be a non-empty string.")
+            data["colorScheme"] = cs
+
+        if "useTerminalCursor" in parsed:
+            utc = parsed["useTerminalCursor"]
+            if not isinstance(utc, bool):
+                fail("settings.useTerminalCursor must be a boolean.")
+            data["useTerminalCursor"] = utc
+
+        if "permissions" in parsed:
+            perms_in = parsed["permissions"]
+            if not isinstance(perms_in, dict):
+                fail("settings.permissions must be a JSON object.")
+            unsupported_perm_keys = sorted(set(perms_in.keys()) - ALLOWED_PERMISSIONS_KEYS)
+            if unsupported_perm_keys:
+                fail(
+                    f"unsupported or protected permissions key(s) rejected: {', '.join(unsupported_perm_keys)}."
+                )
+            if "deny" in perms_in:
+                deny_in = perms_in["deny"]
+                if not isinstance(deny_in, list):
+                    fail("settings.permissions.deny must be a list.")
+                for idx, rule in enumerate(deny_in):
+                    if not isinstance(rule, str) or not rule.strip():
+                        fail(f"settings.permissions.deny[{idx}] must be a non-empty string.")
+                data["permissions"] = {"deny": list(deny_in)}
+
+    perms = data.setdefault("permissions", {})
+    deny_rules = perms.setdefault("deny", [])
+    mandatory = READONLY_DENY_RULES if restricted else DELEGATION_DENY_RULES
+    for rule in mandatory:
+        if rule not in deny_rules:
+            deny_rules.append(rule)
+
+    return json.dumps(data, separators=(",", ":"))
+
+
+def main() -> None:
+    role, model, effort, restricted, caller_settings_raw, forwarded = parse_args(sys.argv)
+    merged_settings = load_and_merge_settings(caller_settings_raw, restricted)
+
+    agy_cmd = os.environ.get("AGY_BIN") or "agy"
+    os.environ["AGY_ROLE"] = role
+    cmd = [
+        agy_cmd,
+        "--agent",
+        role,
+        "--model",
+        model,
+        "--effort",
+        effort,
+        "--settings",
+        merged_settings,
+        *forwarded,
+    ]
+    try:
+        os.execvp(agy_cmd, cmd)
+    except FileNotFoundError:
+        fail(f"AGY executable '{agy_cmd}' not found in PATH.", code=127)
+    except OSError as exc:
+        fail(f"failed to execute '{agy_cmd}': {exc.strerror or exc}.", code=126)
+
+
+if __name__ == "__main__":
+    main()

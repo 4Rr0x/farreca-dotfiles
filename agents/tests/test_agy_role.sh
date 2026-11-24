@@ -57,24 +57,27 @@ if "$LAUNCHER" bogus-role -p "hi" >/dev/null 2>&1; then
 fi
 pass "Unknown role rejected (fail-closed)"
 
-# 3. Conflicting --model / --effort / --agent flags fail closed
-for bad in "--model claude-sonnet-4-6" "--model=gemini-3.8-flash-low" "--effort low" "--effort=max" "--agent planner"; do
+# 3. Conflicting -/-- model / effort / agent flags fail closed
+for bad in "--model claude-sonnet-4-6" "-model claude-sonnet-4-6" "--model=gemini-3.8-flash-low" "-model=foo" "--effort low" "-effort max" "--effort=max" "--agent planner" "-agent=planner"; do
   # shellcheck disable=SC2086
   if "$LAUNCHER" implementer $bad -p "hi" >/dev/null 2>&1; then
     fail "Conflicting flag '$bad' was not rejected"
   fi
 done
-pass "Conflicting --model / --effort / --agent flags rejected"
+pass "Conflicting -/-- model, effort, and agent flags rejected"
 
-# 4. Flags after '--' are forwarded untouched
-OUT_DD="$("$LAUNCHER" implementer -p "ok" -- --model literal-arg)"
-python3 - "$OUT_DD" << 'PY'
+# 4. Prompt values resembling flags work via -p/-i, while positional args after '--' fail closed (matching AGY 1.5.16)
+OUT_PROMPT="$("$LAUNCHER" implementer -p "--model")"
+python3 - "$OUT_PROMPT" << 'PY'
 import json, sys
 argv = json.loads(sys.argv[1])["argv"]
-idx = argv.index("--")
-assert argv[idx:] == ["--", "--model", "literal-arg"], argv
+idx = argv.index("-p")
+assert argv[idx:idx+2] == ["-p", "--model"], argv
 PY
-pass "Arguments after '--' forwarded verbatim"
+if "$LAUNCHER" implementer -p "ok" -- --model literal-arg >/dev/null 2>&1; then
+  fail "Positional arguments after '--' should fail closed"
+fi
+pass "Flag-like prompt preserved via -p and positional args after '--' rejected"
 
 # 5. Caller --settings on read-only role preserves mandatory deny rules
 OUT_MERGE="$("$LAUNCHER" researcher --settings '{"colorScheme":"light","permissions":{"deny":["command(curl)"]}}' -p "hi")"
