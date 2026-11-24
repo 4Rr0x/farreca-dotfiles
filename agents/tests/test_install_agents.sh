@@ -72,16 +72,16 @@ trap 'rm -rf "$BOX1"' EXIT
 [ -f "$BOX1/.claude/CLAUDE.md" ] || fail 1 ".claude/CLAUDE.md not created"
 [ -f "$BOX1/.config/agent-quality/dotfiles_manifest.json" ] || fail 1 "Manifest not created"
 MANIFEST_COUNT="$(python3 -c "import json; print(len(json.load(open('$BOX1/.config/agent-quality/dotfiles_manifest.json'))['artifacts']))")"
-[ "$MANIFEST_COUNT" -eq 26 ] || fail 1 "Expected 26 artifacts in manifest, got $MANIFEST_COUNT"
-pass 1 "Fresh installation succeeded (all 26 artifacts and manifest recorded)"
+[ "$MANIFEST_COUNT" -eq 35 ] || fail 1 "Expected 35 artifacts in manifest, got $MANIFEST_COUNT"
+pass 1 "Fresh installation succeeded (all 35 artifacts and manifest recorded)"
 
 # ------------------------------------------------------------------------------
 # Scenario 2: Idempotent Repeat Installation
 # ------------------------------------------------------------------------------
 OUTPUT_IDEM="$("$INSTALLER" --target-dir "$BOX1" --apply)"
 UP_COUNT="$(printf '%s\n' "$OUTPUT_IDEM" | grep -c '\[UP-TO-DATE\]' || true)"
-[ "$UP_COUNT" -eq 26 ] || fail 2 "Expected 26 UP-TO-DATE artifacts on repeat apply, got $UP_COUNT"
-pass 2 "Idempotent repeat installation verified (0 mutations, 26 up-to-date)"
+[ "$UP_COUNT" -eq 35 ] || fail 2 "Expected 35 UP-TO-DATE artifacts on repeat apply, got $UP_COUNT"
+pass 2 "Idempotent repeat installation verified (0 mutations, 35 up-to-date)"
 
 # ------------------------------------------------------------------------------
 # Scenario 3: Safe Managed Upgrade
@@ -216,8 +216,10 @@ rm -rf "$BOX9"
 # ------------------------------------------------------------------------------
 # Scenario 10: Missing Optional Dependency (Non-Fatal Advisory)
 # ------------------------------------------------------------------------------
+BOX10="$(mktemp -d)"
 CLEAN_PATH="$(python3 -c "import os; print(':'.join([p for p in os.environ['PATH'].split(':') if 'bwrap' not in p and 'rg' not in p]))")"
-DIAG_OUT="$(PATH="$CLEAN_PATH" "$INSTALLER" --dry-run || true)"
+DIAG_OUT="$(PATH="$CLEAN_PATH" "$INSTALLER" --target-dir "$BOX10" --dry-run || true)"
+rm -rf "$BOX10"
 printf '%s\n' "$DIAG_OUT" | grep -q "Preflight status: OK" || fail 10 "Diagnostic failed with clean path"
 pass 10 "Missing optional dependencies handled gracefully as non-fatal advisories"
 

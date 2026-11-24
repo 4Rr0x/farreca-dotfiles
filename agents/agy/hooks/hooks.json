@@ -1,0 +1,16 @@
+{
+  "readonly-role-guard": {
+    "PreToolUse": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/usr/bin/python3 -I ./hooks/readonly_guard.py",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}

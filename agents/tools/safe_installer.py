@@ -56,6 +56,16 @@ BASE_ARTIFACTS = [
     ("codex/rules/default.rules.template", ".codex/rules/default.rules.template", 0o644, True),
     ("codex/templates/config.toml.template", ".codex/config.toml.template", 0o644, True),
     ("codex/templates/hooks.json.template", ".codex/hooks.json.template", 0o644, True),
+    # 5. AGY Hydrogen Architecture
+    ("agy/agents/researcher/agent.md", ".gemini/config/agents/researcher/agent.md", 0o644, False),
+    ("agy/agents/implementer-lite/agent.md", ".gemini/config/agents/implementer-lite/agent.md", 0o644, False),
+    ("agy/agents/implementer/agent.md", ".gemini/config/agents/implementer/agent.md", 0o644, False),
+    ("agy/agents/planner/agent.md", ".gemini/config/agents/planner/agent.md", 0o644, False),
+    ("agy/agents/reviewer/agent.md", ".gemini/config/agents/reviewer/agent.md", 0o644, False),
+    ("agy/bin/agy-role", ".gemini/config/bin/agy-role", 0o755, False),
+    ("agy/hooks/readonly_guard.py", ".gemini/config/hooks/readonly_guard.py", 0o755, False),
+    ("agy/hooks/hooks.json", ".gemini/config/hooks.json", 0o644, False),
+    ("agy/templates/mcp_config.json.template", ".gemini/config/mcp_config.json.template", 0o644, True),
 ]
 
 

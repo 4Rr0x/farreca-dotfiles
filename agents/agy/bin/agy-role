@@ -1,0 +1,147 @@
+#!/usr/bin/env bash
+# Launch AGY with deterministic, fail-closed Hydrogen role + reasoning effort selection.
+# Usage: agy-role <researcher|implementer-lite|implementer|planner|reviewer> [agy flags...]
+set -euo pipefail
+
+usage() {
+  echo "Usage: $(basename "$0") <researcher|implementer-lite|implementer|planner|reviewer> [agy args...]" >&2
+}
+
+if [ $# -lt 1 ]; then
+  usage
+  exit 2
+fi
+
+ROLE="$1"
+shift
+
+case "$ROLE" in
+  researcher)       EFFORT="low" ;;
+  implementer-lite) EFFORT="medium" ;;
+  implementer)      EFFORT="high" ;;
+  planner)          EFFORT="xhigh" ;;
+  reviewer)         EFFORT="xhigh" ;;
+  -h|--help)
+    usage
+    exit 0
+    ;;
+  *)
+    echo "Error: Unknown role '$ROLE'. Valid roles: researcher, implementer-lite, implementer, planner, reviewer" >&2
+    exit 2
+    ;;
+esac
+
+MODEL="gemini-4-hydrogen-$EFFORT"
+case "$MODEL" in
+  gemini-4-hydrogen-low|gemini-4-hydrogen-medium|gemini-4-hydrogen-high|gemini-4-hydrogen-xhigh) ;;
+  *)
+    echo "Error: Unsupported Hydrogen model identifier '$MODEL' (expected gemini-4-hydrogen-{low,medium,high,xhigh})." >&2
+    exit 2
+    ;;
+esac
+
+READONLY_DENY_JSON='[
+  "write_file(*)",
+  "mcp(serena/create_text_file)",
+  "mcp(serena/replace_content)",
+  "mcp(serena/replace_in_files)",
+  "mcp(serena/replace_symbol_body)",
+  "mcp(serena/insert_after_symbol)",
+  "mcp(serena/insert_before_symbol)",
+  "mcp(serena/write_memory)",
+  "mcp(serena/edit_memory)",
+  "mcp(serena/delete_memory)",
+  "mcp(serena/rename_memory)",
+  "mcp(serena/rename_symbol)",
+  "mcp(serena/safe_delete_symbol)",
+  "mcp(serena/execute_shell_command)",
+  "mcp(serena/onboarding)"
+]'
+
+CALLER_SETTINGS=""
+FORWARD_ARGS=()
+PAST_END_OF_FLAGS=false
+
+while [ $# -gt 0 ]; do
+  arg="$1"
+  if [ "$PAST_END_OF_FLAGS" = true ]; then
+    FORWARD_ARGS+=("$arg")
+    shift
+    continue
+  fi
+  case "$arg" in
+    --)
+      PAST_END_OF_FLAGS=true
+      FORWARD_ARGS+=("$arg")
+      shift
+      ;;
+    --model|--model=*|--effort|--effort=*|--agent|--agent=*)
+      echo "Error: Conflicting flag '$arg' rejected. Role '$ROLE' enforces --agent $ROLE --model $MODEL --effort $EFFORT." >&2
+      exit 2
+      ;;
+    --settings)
+      if [ $# -lt 2 ]; then
+        echo "Error: --settings requires an argument." >&2
+        exit 2
+      fi
+      if [ "$ROLE" = "researcher" ] || [ "$ROLE" = "reviewer" ]; then
+        CALLER_SETTINGS="$2"
+      else
+        FORWARD_ARGS+=("$1" "$2")
+      fi
+      shift 2
+      ;;
+    --settings=*)
+      if [ "$ROLE" = "researcher" ] || [ "$ROLE" = "reviewer" ]; then
+        CALLER_SETTINGS="${arg#--settings=}"
+      else
+        FORWARD_ARGS+=("$arg")
+      fi
+      shift
+      ;;
+    *)
+      FORWARD_ARGS+=("$arg")
+      shift
+      ;;
+  esac
+done
+
+EXTRA_ARGS=()
+if [ "$ROLE" = "researcher" ] || [ "$ROLE" = "reviewer" ]; then
+  MERGED_SETTINGS="$(python3 - "$READONLY_DENY_JSON" "$CALLER_SETTINGS" << 'PY'
+import json, os, sys
+
+deny_rules = json.loads(sys.argv[1])
+caller_raw = sys.argv[2]
+data = {}
+if caller_raw:
+    if os.path.isfile(caller_raw):
+        with open(caller_raw, "r", encoding="utf-8") as f:
+            data = json.load(f)
+    else:
+        data = json.loads(caller_raw)
+    if not isinstance(data, dict):
+        raise ValueError("--settings must be a JSON object")
+
+perms = data.setdefault("permissions", {})
+if not isinstance(perms, dict):
+    raise ValueError("permissions must be a JSON object")
+existing_deny = perms.get("deny", [])
+if not isinstance(existing_deny, list):
+    raise ValueError("permissions.deny must be a list")
+for r in deny_rules:
+    if r not in existing_deny:
+        existing_deny.append(r)
+perms["deny"] = existing_deny
+print(json.dumps(data, separators=(",", ":")))
+PY
+  )" || {
+    echo "Error: Failed to parse/merge --settings JSON for read-only role '$ROLE'." >&2
+    exit 2
+  }
+  EXTRA_ARGS+=("--settings" "$MERGED_SETTINGS")
+fi
+
+AGY_CMD="${AGY_BIN:-agy}"
+export AGY_ROLE="$ROLE"
+exec "$AGY_CMD" --agent "$ROLE" --model "$MODEL" --effort "$EFFORT" "${EXTRA_ARGS[@]}" "${FORWARD_ARGS[@]}"
