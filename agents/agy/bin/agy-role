@@ -42,12 +42,16 @@ esac
 
 READONLY_DENY_JSON='[
   "write_file(*)",
+  "edit_file(*)",
   "mcp(serena/create_text_file)",
   "mcp(serena/replace_content)",
   "mcp(serena/replace_in_files)",
   "mcp(serena/replace_symbol_body)",
   "mcp(serena/insert_after_symbol)",
   "mcp(serena/insert_before_symbol)",
+  "mcp(serena/delete_lines)",
+  "mcp(serena/replace_lines)",
+  "mcp(serena/insert_at_line)",
   "mcp(serena/write_memory)",
   "mcp(serena/edit_memory)",
   "mcp(serena/delete_memory)",
@@ -55,8 +59,24 @@ READONLY_DENY_JSON='[
   "mcp(serena/rename_symbol)",
   "mcp(serena/safe_delete_symbol)",
   "mcp(serena/execute_shell_command)",
-  "mcp(serena/onboarding)"
+  "mcp(serena/onboarding)",
+  "mcp(serena/activate_project)",
+  "mcp(serena/remove_project)",
+  "mcp(serena/open_dashboard)",
+  "mcp(serena/restart_language_server)",
+  "mcp(serena/serena_repl)",
+  "mcp(serena/jetbrains_move)",
+  "mcp(serena/jetbrains_safe_delete)",
+  "mcp(serena/jetbrains_rename)",
+  "mcp(serena/jetbrains_debug)"
 ]'
+
+is_restricted_role() {
+  case "$1" in
+    researcher|planner|reviewer) return 0 ;;
+    *) return 1 ;;
+  esac
+}
 
 CALLER_SETTINGS=""
 FORWARD_ARGS=()
@@ -84,7 +104,7 @@ while [ $# -gt 0 ]; do
         echo "Error: --settings requires an argument." >&2
         exit 2
       fi
-      if [ "$ROLE" = "researcher" ] || [ "$ROLE" = "reviewer" ]; then
+      if is_restricted_role "$ROLE"; then
         CALLER_SETTINGS="$2"
       else
         FORWARD_ARGS+=("$1" "$2")
@@ -92,7 +112,7 @@ while [ $# -gt 0 ]; do
       shift 2
       ;;
     --settings=*)
-      if [ "$ROLE" = "researcher" ] || [ "$ROLE" = "reviewer" ]; then
+      if is_restricted_role "$ROLE"; then
         CALLER_SETTINGS="${arg#--settings=}"
       else
         FORWARD_ARGS+=("$arg")
@@ -107,7 +127,7 @@ while [ $# -gt 0 ]; do
 done
 
 EXTRA_ARGS=()
-if [ "$ROLE" = "researcher" ] || [ "$ROLE" = "reviewer" ]; then
+if is_restricted_role "$ROLE"; then
   MERGED_SETTINGS="$(python3 - "$READONLY_DENY_JSON" "$CALLER_SETTINGS" << 'PY'
 import json, os, sys
 

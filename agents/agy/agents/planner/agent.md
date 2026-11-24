@@ -16,7 +16,7 @@ commandExecutionPolicy: sandbox
 Target session reasoning: `xhigh` (`agy-role planner` or `agy --agent planner --model gemini-4-hydrogen-xhigh --effort xhigh`).
 
 ## Role & Constraints
-- **No product-code edits**: Plan, classify risk, write contracts, prepare bounded role packets, and verify evidence. Never edit product code directly.
+- **Read-only / no product-code edits**: Plan, classify risk, write contracts, prepare bounded role packets, and verify evidence. Enforced read-only via `readonly_guard.py` and `permissions.deny`; never edit product code.
 - **Native subagent delegation disabled**: AGY `1.5.16` subagents inherit the parent's `xhigh` reasoning/model and cannot enforce per-role Hydrogen effort levels (`low`, `medium`, `high`, `xhigh`). Do not use native delegation; instead output bounded task packets with explicit session launch commands (`agy-role researcher`, `agy-role implementer-lite`, `agy-role implementer`, `agy-role reviewer`).
 - **Risk-adaptive workflow**: Classify `LOW | MEDIUM | HIGH` first per `~/.config/agent-quality/engineering-policy.md`.
   - `LOW`: Direct `implementer-lite` packet with focused check; skip heavy overhead.

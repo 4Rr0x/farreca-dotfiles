@@ -40,7 +40,7 @@ if role in ("researcher", "reviewer"):
     assert "--settings" in argv, f"missing --settings for {role}: {argv}"
     s = json.loads(argv[argv.index("--settings") + 1])
     deny = s["permissions"]["deny"]
-    assert "write_file(*)" in deny and "mcp(serena/create_text_file)" in deny, f"missing deny rules: {deny}"
+    assert "write_file(*)" in deny and "edit_file(*)" in deny and "mcp(serena/create_text_file)" in deny, f"missing deny rules: {deny}"
 PY
   pass "Role '$role' -> gemini-4-hydrogen-$effort / --effort $effort + arg forwarding"
 }
@@ -85,19 +85,27 @@ s = json.loads(argv[argv.index("--settings") + 1])
 assert s["colorScheme"] == "light"
 assert "command(curl)" in s["permissions"]["deny"]
 assert "write_file(*)" in s["permissions"]["deny"]
+assert "edit_file(*)" in s["permissions"]["deny"]
 assert "mcp(serena/create_text_file)" in s["permissions"]["deny"]
 PY
 pass "Caller --settings merged safely with read-only permissions.deny"
 
-# 6. readonly_guard.py deterministic unit tests (mutations denied, inspection allowed, non-RO passthrough)
-python3 - "$GUARD" << 'PY'
-import json, os, subprocess, sys
+# 6. readonly_guard.py deterministic unit tests (with isolated conversation DB)
+python3 - "$GUARD" "$TMP" << 'PY'
+import json, os, shlex, sqlite3, subprocess, sys
 
-guard = sys.argv[1]
+guard, tmp = sys.argv[1], sys.argv[2]
+db = os.path.join(tmp, "conv.db")
+con = sqlite3.connect(db)
+con.execute("CREATE TABLE conversation_summaries (conversation_id TEXT PRIMARY KEY, agent_name TEXT NOT NULL DEFAULT '')")
+for r in ("researcher", "planner", "reviewer", "implementer"):
+    con.execute("INSERT INTO conversation_summaries VALUES (?, ?)", (f"cid-{r}", r))
+con.commit()
+con.close()
 
 def call(role, tool, args):
-    env = dict(os.environ, AGY_ROLE=role)
-    payload = {"conversationId": "test-conv", "toolCall": {"name": tool, "args": args}}
+    env = dict(os.environ, AGY_ROLE=role, AGY_CONV_DB=db)
+    payload = {"conversationId": f"cid-{role}", "toolCall": {"name": tool, "args": args}}
     p = subprocess.run(["/usr/bin/python3", "-I", guard], input=json.dumps(payload),
                        text=True, capture_output=True, env=env, check=True)
     return p.stdout.strip()
@@ -106,32 +114,26 @@ def call(role, tool, args):
 assert call("implementer", "write_file", {"Path": "/tmp/x"}) == ""
 assert call("implementer", "run_command", {"CommandLine": "rm -rf /tmp/x"}) == ""
 
-for ro in ("researcher", "reviewer"):
-    # Read-only inspection allowed (empty stdout)
+for ro in ("researcher", "planner", "reviewer"):
     assert call(ro, "read_file", {"Path": "/tmp/x"}) == ""
-    assert call(ro, "run_command", {"CommandLine": "git status"}) == ""
-    assert call(ro, "run_command", {"CommandLine": "git diff HEAD~1 | head -n 20"}) == ""
-    assert call(ro, "run_command", {"CommandLine": "graphify query \"auth\""}) == ""
+    for safe_cmd in ("git status", "git diff HEAD~1 | head -n 20", 'graphify query "auth"'):
+        out = json.loads(call(ro, "run_command", {"CommandLine": safe_cmd}))
+        assert out["decision"] == "allow" and "landlock" in out["overwrite"]["CommandLine"], out
     assert call(ro, "call_mcp_tool", {"ServerName": "serena", "ToolName": "find_symbol", "Arguments": {}}) == ""
 
-    # Mutations denied
     for bad_cmd in [
         "touch /tmp/x",
         "echo hi > /tmp/x",
         "python3 -c 'open(\"/tmp/x\",\"w\")'",
         "git status && rm -f /tmp/x",
-        "git -c core.editor=sh status",
-        "git commit -m x",
-        "graphify update .",
-        "find . -delete",
-        "find . -exec rm {} +",
         "sh -c 'ls'",
         "$(touch /tmp/x)",
+        "./graphify query auth",
     ]:
         out = json.loads(call(ro, "run_command", {"CommandLine": bad_cmd}))
         assert out["decision"] == "deny", f"{ro} allowed {bad_cmd!r}: {out}"
 
-    for bad_mcp in ["create_text_file", "replace_content", "replace_in_files", "execute_shell_command", "write_memory", "rename_symbol"]:
+    for bad_mcp in ["create_text_file", "replace_content", "replace_in_files", "execute_shell_command", "write_memory", "rename_symbol", "activate_project"]:
         out = json.loads(call(ro, "call_mcp_tool", {"ServerName": "serena", "ToolName": bad_mcp, "Arguments": {}}))
         assert out["decision"] == "deny", f"{ro} allowed serena/{bad_mcp}: {out}"
 
@@ -141,6 +143,6 @@ for ro in ("researcher", "reviewer"):
 
 print("readonly_guard unit checks passed")
 PY
-pass "readonly_guard.py fail-closed allowlist/denylist verified"
+pass "readonly_guard.py fail-closed allowlist/denylist + confined overwrite verified"
 
 printf '\nALL %d LAUNCHER & GUARD TESTS PASSED\n' "$PASSED"

@@ -10,10 +10,10 @@ Because AGY custom `agent.md` frontmatter supports `model: inherit` without per-
 
 | Role (`--agent`) | Reasoning (`--effort`) | Scope & Tool Access |
 |---|---|---|
-| `researcher` | `low` | Read-only (`read_file`, `run_command`, `search_web`); enforced via `readonly_guard.py` + `permissions.deny` |
+| `researcher` | `low` | Read-only (`read_file`, confined `run_command`, `search_web`); enforced via `readonly_guard.py` (OS Landlock + seccomp + non-shell exec) + `permissions.deny` |
 | `implementer-lite` | `medium` | `LOW`-risk scoped edits + focused tests; no subagent spawning |
 | `implementer` | `high` | Default `MEDIUM`/`HIGH` implementation + adversarial regression; no subagent spawning |
-| `planner` | `xhigh` | Risk classification, contracts, explicit role-session packets; no product-code edits, no native delegation |
+| `planner` | `xhigh` | Risk classification, contracts, explicit role-session packets; read-only (`read_file`, confined `run_command`, `update_steps`, `ask_question`) enforced via `readonly_guard.py` + `permissions.deny`; no native delegation |
 | `reviewer` | `xhigh` | Fresh-session read-only counterexample review; enforced via `readonly_guard.py` + `permissions.deny` |
 
 ## Execution Policy Integration
