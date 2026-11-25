@@ -42,14 +42,36 @@ agents/
 │   └── templates/
 │       ├── config.toml.template   # Nonsecret template for ~/.codex/config.toml
 │       └── hooks.json.template    # Hook event registrations for Codex
+├── agy/                           # AGY Hydrogen-only portable configuration
+│   ├── agents/                    # Custom AGY role definitions (subagent: false)
+│   │   ├── researcher/agent.md
+│   │   ├── implementer-lite/agent.md
+│   │   ├── implementer/agent.md
+│   │   ├── planner/agent.md
+│   │   └── reviewer/agent.md
+│   ├── bin/
+│   │   └── agy-role               # Deterministic fail-closed role launcher
+│   ├── hooks/
+│   │   ├── hooks.json             # AGY PreToolUse hook registrations
+│   │   └── readonly_guard.py      # Landlock/seccomp read-only enforcement guard
+│   └── templates/
+│       └── mcp_config.json.template # Portable Serena MCP entry template
 ├── skills/                        # Canonical cross-agent reusable skills
+│   ├── registry.json              # Declarative skill scope & eligibility registry
 │   ├── cpp98_42_school/SKILL.md   # Strict ISO C++98 and 42 School subject constraints
 │   ├── concurrency_invariants/SKILL.md # Concurrency, transactions, and state invariants
-│   └── api_contracts/SKILL.md     # Defensive API validation and boundary contracts
-├── tools/                         # Safe recovery tooling
+│   ├── api_contracts/SKILL.md     # Defensive API validation and boundary contracts
+│   └── solution_to_skill/SKILL.md # Continuous learning evaluation & validation skill
+├── tools/                         # Safe installation & recovery tooling
+│   ├── safe_installer.py          # Ownership-aware, lock-guarded deployment engine
 │   └── guarded_rollback.py        # Standalone hash-guarded rollback recovery engine
-└── tests/                         # Automated test suite
-    └── test_install_agents.sh     # Comprehensive offline regression test harness
+└── tests/                         # Automated test suites
+    ├── test_install_agents.sh     # 25-scenario global installer regression suite
+    ├── test_agy_installer_b3.py   # B3 AGY-scoped reproducibility & ownership suite
+    ├── test_agy_launcher_b2.py    # B2 launcher & delegation regression suite
+    ├── test_agy_readonly.py       # B1 read-only enforcement regression suite
+    ├── test_agy_role.sh           # Role launcher & guard integration checks
+    └── test_agy_rollback.py       # Scoped rollback fixture tests
 ```
 
 ---
@@ -85,7 +107,19 @@ To deploy configurations to `$HOME`:
 - Files matching source hashes are reported `[UP-TO-DATE]` and left untouched.
 - Executable permissions (`755`) are preserved on hook scripts and recovery tools.
 
-### 3.3 Sandboxed Testing
+### 3.3 AGY-Scoped Installation & Ownership Model
+To deploy only the AGY Hydrogen-only environment and its explicitly identified shared dependencies without touching or failing on unrelated Claude Code or Codex artifacts:
+```bash
+./agents/install_agents.sh --scope agy          # Dry-run preview (21 managed targets)
+./agents/install_agents.sh --scope agy --apply  # Apply AGY + shared dependencies
+```
+
+The installer distinguishes three configuration ownership classes in `~/.config/agent-quality/dotfiles_manifest.json`:
+1. **Immutable managed artifacts (`managed_immutable`)**: Hash-pinned files owned by dotfiles (`AGENTS.md`, `GEMINI.md`, policies, `guarded_rollback.py`, skills, `.gemini/config/agents/*`, `agy-role`, `readonly_guard.py`, `hooks.json`, `mcp_config.json.template`). Any local drift halts deployment closed.
+2. **Installer-initialized JSON entries (`installer_initialized_entry`)**: Active `~/.gemini/config/mcp_config.json` where only `mcpServers.serena` is managed and hash-tracked. Unrelated MCP servers, credentials, and top-level keys are preserved; conflicting `serena` definitions or malformed JSON fail closed.
+3. **AGY-owned mutable runtime state (`runtime_mutable_initialized_field`)**: `~/.gemini/antigravity-cli/settings.json` (not hash-pinned as a whole file). Fresh installs initialize `"model": "Gemini 4 Hydrogen (High)"` (`0600`), preserving authentication, preferences, and subsequent runtime Hydrogen model changes. Existing non-Hydrogen defaults are reported and preserved unless `--adopt` is explicitly passed. By contrast, `~/.gemini/config/bin/agy-role <role>` deterministically pins `--agent`, `--model`, and `--effort` on every role invocation regardless of `settings.json`.
+
+### 3.4 Sandboxed Testing
 To test the installer in a disposable temporary directory:
 ```bash
 ./agents/install_agents.sh --target-dir /tmp/test-sandbox --apply
@@ -95,17 +129,20 @@ To test the installer in a disposable temporary directory:
 
 ## 4. Verification & Testing
 
-Run the automated regression test suite:
+Run the automated regression test suites:
 ```bash
 ./agents/tests/test_install_agents.sh
+python3 -m unittest agents/tests/test_agy_installer_b3.py agents/tests/test_agy_launcher_b2.py agents/tests/test_agy_readonly.py
+python3 agents/tests/test_agy_rollback.py
+./agents/tests/test_agy_role.sh
 ```
 This verifies:
 1. Dry-run safety (zero file writes).
-2. Complete artifact deployment (all 24 artifacts).
-3. Correct executable permissions (`755` on scripts/hooks).
+2. Complete artifact deployment (37 global artifacts in `--scope global`; 21 AGY + shared targets in `--scope agy`).
+3. Correct executable permissions (`755` on scripts/hooks, `600` on AGY `settings.json`).
 4. Template rendering (no residual `{{HOME}}` placeholders).
-5. Idempotent re-runs (zero clobbering).
-6. Anti-clobber protection with verified pre-change backups.
+5. Idempotent re-runs (zero clobbering, runtime settings and unrelated MCP servers preserved).
+6. Anti-clobber protection with verified pre-change backups and scoped manifest preservation.
 7. Secret exclusion (zero sensitive credentials).
 
 ---

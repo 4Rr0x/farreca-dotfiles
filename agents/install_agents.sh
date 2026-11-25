@@ -4,6 +4,7 @@
 # ==============================================================================
 # Front-end CLI for deploying nonsecret coding-agent configurations, custom agent
 # definitions, policies, hooks, skills, and templates for Claude Code, Codex, and AGY.
+# Supports full global deployment (--scope global) and AGY-scoped deployment (--scope agy).
 #
 # INVARIANTS:
 # 1. DRY-RUN BY DEFAULT: No filesystem mutations occur unless --apply is passed.

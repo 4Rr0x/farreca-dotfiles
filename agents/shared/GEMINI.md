@@ -6,6 +6,8 @@ Authoritative shared policies: [`AGENTS.md`](./AGENTS.md), [`engineering-policy.
 
 Default implementation model: `Gemini 4 Hydrogen (High)` (`gemini-4-hydrogen-high`). Do not rely on Neon, Carbon, Claude, or external paid APIs.
 
+- **Initial global default vs per-role pinning**: The dotfiles installer initializes `~/.gemini/antigravity-cli/settings.json` `"model"` to `"Gemini 4 Hydrogen (High)"` on fresh installations as AGY-owned mutable runtime state (preserving existing user preferences, runtime Hydrogen changes, and reporting non-Hydrogen defaults without silent overwrites). Every role session launched via `~/.gemini/config/bin/agy-role <role>` deterministically pins `--agent`, `--model`, and `--effort` regardless of `settings.json`.
+
 All custom AGY roles set `subagent: false` and omit delegation, workflow, and swarm tools because AGY `1.5.16` `agent.md` frontmatter uses `model: inherit` without per-role reasoning enforcement and native subagents inherit the parent session. **Always launch each role in an explicit session via `~/.gemini/config/bin/agy-role <role>`** (do not invoke custom roles via native subagents or unpinned `agy --agent ...`):
 
 | Role (`agy-role <role>`) | Pinned Model | Reasoning (`--effort`) | Scope & Enforcement |
