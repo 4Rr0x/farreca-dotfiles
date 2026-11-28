@@ -4,8 +4,11 @@
   "env": {
     "ECC_DISABLED_HOOKS": "post:bash:command-log-cost",
     "DO_NOT_TRACK": "1",
-    "CLAUDE_CODE_ENABLE_FUNCTION_HOOKS": "1"
+    "CLAUDE_CODE_ENABLE_FUNCTION_HOOKS": "1",
+    "CLAUDE_CODE_ENABLE_EXPERIMENTAL_ADVISOR_TOOL": "1",
+    "DISABLE_ERROR_REPORTING": "1"
   },
+  "forceLoginMethod": "claudeai",
   "attribution": {
     "commit": "",
     "pr": ""

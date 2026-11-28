@@ -56,7 +56,10 @@ class ClaudeSettingsTemplate(unittest.TestCase):
         self.assertEqual(settings["skillListingBudgetFraction"], 0.005)
         self.assertEqual(settings["env"], {
             "ECC_DISABLED_HOOKS": "post:bash:command-log-cost",  # a command logger, not a guard
-            "DO_NOT_TRACK": "1", "CLAUDE_CODE_ENABLE_FUNCTION_HOOKS": "1"})
+            "DO_NOT_TRACK": "1", "CLAUDE_CODE_ENABLE_FUNCTION_HOOKS": "1",
+            "CLAUDE_CODE_ENABLE_EXPERIMENTAL_ADVISOR_TOOL": "1", "DISABLE_ERROR_REPORTING": "1"})
+        self.assertEqual(settings["forceLoginMethod"], "claudeai")
+        self.assertEqual(settings["advisorModel"], "opus")
         self.assertEqual(settings["enabledPlugins"], dict.fromkeys((
             "ponytail@ponytail", "ecc@ecc", "savvy-progress@claude-kit",
             "cc-plugin-you-should-know@builtin", "terminal-browser@terminal-browser"), True))

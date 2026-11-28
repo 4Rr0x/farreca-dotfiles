@@ -9,8 +9,8 @@
 
 ## Model tiers and Opus escalation
 - Haiku low: narrow read-only research. Sonnet medium: planning, implementation, debugging, testing, routine review. Opus high: only when its reasoning or independence will materially improve the result.
-- Distinction between Fable 5.2 Advisor and Opus subagents:
-  - **Fable 5.2 Advisor (`advisor` tool)**: Automatic consultations are explicitly authorized when Claude determines they provide meaningful value.
+- Distinction between the Opus Advisor and Opus subagents:
+  - **Opus Advisor (`advisor` tool with `advisorModel: opus`)**: Automatic consultations are explicitly authorized when Claude determines they provide meaningful value. This covers the existing subscription allowance only (no paid API or extra usage) and no other advisor model. It does not extend to standalone Opus subagents (including Opus audits) or the indirect Opus/Astra paths below.
     - Prioritize: contract analysis before complex implementation; architectural and data-integrity decisions; concurrency, recovery and security reasoning; repeated or difficult failures; challenging important assumptions before implementation; final correctness checks for substantial changes.
     - Avoid unnecessary consultations for trivial edits, mechanical work or straightforward repository exploration. Do not force an Advisor consultation on every task or every message.
   - **Standalone Opus subagents** (`auditor` (Opus, high), `ecc:architect|planner|healthcare-reviewer|spec-miner`, or any agent call with `model: opus`): invoke ONLY after explicit user approval in the current conversation. Never escalate just because an ECC agent says "MUST BE USED" / "PROACTIVELY".

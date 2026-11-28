@@ -353,6 +353,17 @@ To test the installer in a disposable temporary directory:
 The installer only places rendered `*.template` copies; it never writes `~/.claude/settings.json`,
 `~/.codex/config.toml` or `~/.claude.json`.
 
+Apply by hand: because the installer does not write `~/.claude/settings.json`, on a new machine merge the whole
+template into it yourself, replacing `{{HOME}}`, including `env.DO_NOT_TRACK=1`, `permissions` and `hooks` (notably
+the `opus_gate.py` `PreToolUse` approval hook). The advisor-related keys below are only part of that merge:
+`advisorModel` `"opus"`; env `CLAUDE_CODE_ENABLE_EXPERIMENTAL_ADVISOR_TOOL=1` (needed because `DO_NOT_TRACK=1` stops
+the feature-flag fetch that enables the advisor; in Claude Code 2.1.332 it skips that `tengu_sage_compass2` flag check
+and also the advisor model-compatibility checks: whether the base model supports an advisor, the advisor's minimum
+rank, and that the advisor is at least as capable as the base model; `CLAUDE_CODE_DISABLE_ADVISOR_TOOL=1`, which turns
+the advisor off, and the provider check are still applied first; re-check after Claude Code updates); env
+`DISABLE_ERROR_REPORTING=1` (not redundant: `DO_NOT_TRACK` does not stop error reporting); and `forceLoginMethod`
+`"claudeai"` (at user level it only steers sign-in; it does NOT block API keys at runtime; managed settings block most such paths, but in 2.1.332 a saved `/login` Console key, or a shell-set `CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST` with an API key or auth token, still passed).
+
 Apply by hand: the Claude user-scope Serena MCP:
 `claude mcp add --scope user serena -- serena start-mcp-server --context=claude-code --project-from-cwd --enable-web-dashboard false`
 
