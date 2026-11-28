@@ -76,6 +76,23 @@
       "verification_requirements": ["10_filter_evaluation", "deduplication_check", "schema_validation"],
       "owner": "Harness2 Platform Team",
       "maintenance_status": "active"
+    },
+    {
+      "id": "agy_swarm_orchestration",
+      "canonical_source": "skills/agy_swarm_orchestration/SKILL.md",
+      "version": "1.0.0",
+      "description": "Native AGY Swarm orchestration workflow for full Gemini 4 accounts (agy02). Enforces R0-R4 risk-adaptive sizing, exact model pinning, contract-first delegation, disjoint file ownership, workspace isolation, internal Carbon verification, bounded remediation, and separate-session formal audit handoff.",
+      "scope": "GLOBAL_MANUAL",
+      "eligible_agents": ["agy"],
+      "eligible_projects": ["*"],
+      "activation_intent": "Parallel multi-model Swarm orchestration on full Gemini 4 AGY accounts alongside /swarm",
+      "allow_auto_invocation": false,
+      "disable_model_invocation": true,
+      "dependencies": ["agy"],
+      "security_classification": "safe_systems_guidance",
+      "verification_requirements": ["static_validation", "bounded_swarm_smoke_test"],
+      "owner": "AGY Multi-Model Workflow",
+      "maintenance_status": "active"
     }
   ]
 }

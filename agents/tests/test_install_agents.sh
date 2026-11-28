@@ -72,16 +72,16 @@ trap 'rm -rf "$BOX1"' EXIT
 [ -f "$BOX1/.claude/CLAUDE.md" ] || fail 1 ".claude/CLAUDE.md not created"
 [ -f "$BOX1/.config/agent-quality/dotfiles_manifest.json" ] || fail 1 "Manifest not created"
 MANIFEST_COUNT="$(python3 -c "import json; print(len(json.load(open('$BOX1/.config/agent-quality/dotfiles_manifest.json'))['artifacts']))")"
-[ "$MANIFEST_COUNT" -eq 37 ] || fail 1 "Expected 37 artifacts in manifest, got $MANIFEST_COUNT"
-pass 1 "Fresh installation succeeded (all 37 artifacts and manifest recorded)"
+[ "$MANIFEST_COUNT" -eq 53 ] || fail 1 "Expected 53 artifacts in manifest, got $MANIFEST_COUNT"
+pass 1 "Fresh installation succeeded (all 53 artifacts and manifest recorded)"
 
 # ------------------------------------------------------------------------------
 # Scenario 2: Idempotent Repeat Installation
 # ------------------------------------------------------------------------------
 OUTPUT_IDEM="$("$INSTALLER" --target-dir "$BOX1" --apply)"
 UP_COUNT="$(printf '%s\n' "$OUTPUT_IDEM" | grep -c '\[UP-TO-DATE\]' || true)"
-[ "$UP_COUNT" -eq 37 ] || fail 2 "Expected 37 UP-TO-DATE artifacts on repeat apply, got $UP_COUNT"
-pass 2 "Idempotent repeat installation verified (0 mutations, 37 up-to-date)"
+[ "$UP_COUNT" -eq 53 ] || fail 2 "Expected 53 UP-TO-DATE artifacts on repeat apply, got $UP_COUNT"
+pass 2 "Idempotent repeat installation verified (0 mutations, 53 up-to-date)"
 
 # ------------------------------------------------------------------------------
 # Scenario 3: Safe Managed Upgrade
@@ -442,6 +442,7 @@ python3 "$VALIDATOR" --skill-dir "$AGENTS_ROOT/skills/cpp98_42_school" >/dev/nul
 python3 "$VALIDATOR" --skill-dir "$AGENTS_ROOT/skills/concurrency_invariants" >/dev/null 2>&1 || fail 25 "concurrency validation failed"
 python3 "$VALIDATOR" --skill-dir "$AGENTS_ROOT/skills/api_contracts" >/dev/null 2>&1 || fail 25 "api_contracts validation failed"
 python3 "$VALIDATOR" --skill-dir "$AGENTS_ROOT/skills/solution_to_skill" >/dev/null 2>&1 || fail 25 "solution_to_skill validation failed"
+python3 "$VALIDATOR" --skill-dir "$AGENTS_ROOT/skills/agy_swarm_orchestration" >/dev/null 2>&1 || fail 25 "agy_swarm_orchestration validation failed"
 pass 25 "Skill directory and registry schema quality gate validation"
 
 # Clean up BOX1

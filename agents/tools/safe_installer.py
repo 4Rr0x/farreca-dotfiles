@@ -61,6 +61,7 @@ BASE_ARTIFACTS: List[Tuple[str, str, int, bool, str]] = [
     ("shared/GEMINI.md", "GEMINI.md", 0o644, False, "agy"),
     # 2. Shared Safety Tools
     ("tools/guarded_rollback.py", ".config/agent-quality/tools/guarded_rollback.py", 0o755, False, "shared"),
+    ("tools/telemetry_ctl.py", ".config/agent-quality/tools/telemetry_ctl.py", 0o755, False, "shared"),
     # 3. Claude Code Architecture
     ("claude/CLAUDE.md", ".claude/CLAUDE.md", 0o644, False, "claude"),
     ("claude/agents/auditor.md", ".claude/agents/auditor.md", 0o644, False, "claude"),
@@ -71,6 +72,7 @@ BASE_ARTIFACTS: List[Tuple[str, str, int, bool, str]] = [
     ("claude/hooks/opus_gate.py", ".claude/hooks/opus_gate.py", 0o755, False, "claude"),
     ("claude/hooks/serena_guard.py", ".claude/hooks/serena_guard.py", 0o755, False, "claude"),
     ("claude/hooks/evidence_hook.py", ".claude/hooks/evidence_hook.py", 0o755, False, "claude"),
+    ("claude/hooks/telemetry_hook.py", ".claude/hooks/telemetry_hook.py", 0o755, False, "claude"),
     ("claude/templates/settings.json.template", ".claude/settings.json.template", 0o644, True, "claude"),
     # 4. Codex Architecture
     ("codex/AGENTS.md", ".codex/AGENTS.md", 0o644, False, "codex"),
@@ -79,14 +81,27 @@ BASE_ARTIFACTS: List[Tuple[str, str, int, bool, str]] = [
     ("codex/rules/default.rules.template", ".codex/rules/default.rules.template", 0o644, True, "codex"),
     ("codex/templates/config.toml.template", ".codex/config.toml.template", 0o644, True, "codex"),
     ("codex/templates/hooks.json.template", ".codex/hooks.json.template", 0o644, True, "codex"),
-    # 5. AGY Hydrogen Architecture (Immutable Managed Artifacts)
+    # 5. AGY Multi-Account Architecture (Immutable Managed Artifacts)
     ("agy/agents/researcher/agent.md", ".gemini/config/agents/researcher/agent.md", 0o644, False, "agy"),
     ("agy/agents/implementer-lite/agent.md", ".gemini/config/agents/implementer-lite/agent.md", 0o644, False, "agy"),
     ("agy/agents/implementer/agent.md", ".gemini/config/agents/implementer/agent.md", 0o644, False, "agy"),
+    ("agy/agents/implementer-complex/agent.md", ".gemini/config/agents/implementer-complex/agent.md", 0o644, False, "agy"),
+    ("agy/agents/tester/agent.md", ".gemini/config/agents/tester/agent.md", 0o644, False, "agy"),
     ("agy/agents/planner/agent.md", ".gemini/config/agents/planner/agent.md", 0o644, False, "agy"),
+    ("agy/agents/orchestrator/agent.md", ".gemini/config/agents/orchestrator/agent.md", 0o644, False, "agy"),
+    ("agy/agents/orchestrator-escalation/agent.md", ".gemini/config/agents/orchestrator-escalation/agent.md", 0o644, False, "agy"),
+    ("agy/agents/architect/agent.md", ".gemini/config/agents/architect/agent.md", 0o644, False, "agy"),
+    ("agy/agents/architect-argon/agent.md", ".gemini/config/agents/architect-argon/agent.md", 0o644, False, "agy"),
+    ("agy/agents/swarm-verifier/agent.md", ".gemini/config/agents/swarm-verifier/agent.md", 0o644, False, "agy"),
     ("agy/agents/reviewer/agent.md", ".gemini/config/agents/reviewer/agent.md", 0o644, False, "agy"),
+    ("agy/agents/auditor/agent.md", ".gemini/config/agents/auditor/agent.md", 0o644, False, "agy"),
+    ("agy/agents/auditor-argon/agent.md", ".gemini/config/agents/auditor-argon/agent.md", 0o644, False, "agy"),
+    ("agy/agents/audit-escalation/agent.md", ".gemini/config/agents/audit-escalation/agent.md", 0o644, False, "agy"),
     ("agy/bin/agy-role", ".gemini/config/bin/agy-role", 0o755, False, "agy"),
+    ("agy/bin/agy-swarm", ".gemini/config/bin/agy-swarm", 0o755, False, "agy"),
+    ("agy/bin/agy-profile-link", ".gemini/config/bin/agy-profile-link", 0o755, False, "agy"),
     ("agy/hooks/readonly_guard.py", ".gemini/config/hooks/readonly_guard.py", 0o755, False, "agy"),
+    ("agy/hooks/telemetry_hook.py", ".gemini/config/hooks/telemetry_hook.py", 0o755, False, "agy"),
     ("agy/hooks/hooks.json", ".gemini/config/hooks.json", 0o644, False, "agy"),
     ("agy/templates/mcp_config.json.template", ".gemini/config/mcp_config.json.template", 0o644, True, "agy"),
 ]

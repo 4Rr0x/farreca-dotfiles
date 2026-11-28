@@ -1,20 +1,62 @@
 #!/usr/bin/python3 -I
-"""Launch AGY with deterministic, fail-closed Hydrogen role, model, effort, and settings.
+"""Launch AGY with deterministic, fail-closed account-aware role, model, effort, and settings.
 
-Usage: agy-role <researcher|implementer-lite|implementer|planner|reviewer> [supported agy flags...]
+Account profile classes (resolved from $HOME/.gemini/config/account_profile.json or AGY_PROFILE_CONFIG):
+  - hydrogen-only (default when account_profile.json is absent):
+      researcher, implementer-lite, implementer, planner, reviewer
+  - full-gemini-4:
+      orchestrator, architect, researcher, implementer-lite, implementer,
+      implementer-complex, reviewer, auditor, audit-escalation, planner,
+      orchestrator-neon, orchestrator-carbon
+
+Never silently substitutes unavailable models. Argon is excluded from standard roles.
 """
 import json
 import os
 import stat
 import sys
 
-ROLE_CONFIG = {
-    "researcher": ("gemini-4-hydrogen-low", "low", True),
-    "implementer-lite": ("gemini-4-hydrogen-medium", "medium", False),
-    "implementer": ("gemini-4-hydrogen-high", "high", False),
-    "planner": ("gemini-4-hydrogen-xhigh", "xhigh", True),
-    "reviewer": ("gemini-4-hydrogen-xhigh", "xhigh", True),
+# Tuple format: (agent_name, model_id, effort_or_None, restricted_readonly)
+HYDROGEN_ONLY_ROLES = {
+    "researcher": ("researcher", "gemini-4-hydrogen-low", "low", True),
+    "implementer-lite": ("implementer-lite", "gemini-4-hydrogen-medium", "medium", False),
+    "implementer": ("implementer", "gemini-4-hydrogen-high", "high", False),
+    "planner": ("planner", "gemini-4-hydrogen-xhigh", "xhigh", True),
+    "reviewer": ("reviewer", "gemini-4-hydrogen-xhigh", "xhigh", True),
 }
+
+FULL_GEMINI_4_ROLES = {
+    "orchestrator": ("orchestrator", "gemini-4-neon-high", "high", True),
+    "orchestrator-escalation": ("orchestrator-escalation", "gemini-4-neon-xhigh", "xhigh", True),
+    "architect": ("architect", "gemini-4-carbon-high", "high", True),
+    "researcher": ("researcher", "gemini-4-hydrogen-low", "low", True),
+    "implementer-lite": ("implementer-lite", "gemini-4-hydrogen-medium", "medium", False),
+    "implementer": ("implementer", "gemini-4-hydrogen-high", "high", False),
+    "implementer-complex": ("implementer-complex", "gemini-4-hydrogen-xhigh", "xhigh", False),
+    "tester": ("tester", "gemini-4-hydrogen-medium", "medium", False),
+    "swarm-verifier": ("swarm-verifier", "gemini-4-carbon-high", "high", True),
+    "reviewer": ("reviewer", "gemini-4-carbon-high", "high", True),
+    "auditor": ("auditor", "gemini-4-carbon-high", "high", True),
+    "auditor-argon": ("auditor-argon", "gemini-4-argon-high", "high", True),
+    "architect-argon": ("architect-argon", "gemini-4-argon-high", "high", True),
+    "audit-escalation": ("audit-escalation", "gemini-4-neon-xhigh", "xhigh", True),
+    "planner": ("planner", "gemini-4-neon-high", "high", True),
+    "orchestrator-neon": ("orchestrator", "gemini-pro-orchestrator-neon", None, True),
+    "orchestrator-carbon": ("orchestrator", "gemini-pro-orchestrator", None, True),
+}
+
+TEMPORARY_ROLES = {
+    "auditor-argon": ("2026-11-30", "auditor (gemini-4-carbon-high)"),
+    "architect-argon": ("2026-11-30", "architect (gemini-4-carbon-high)"),
+}
+
+PROFILE_ROLE_TABLES = {
+    "hydrogen-only": HYDROGEN_ONLY_ROLES,
+    "full-gemini-4": FULL_GEMINI_4_ROLES,
+}
+
+# Preserve backward-compatible symbol name for any importers.
+ROLE_CONFIG = HYDROGEN_ONLY_ROLES
 
 DELEGATION_DENY_RULES = (
     "invoke_subagent(*)",
@@ -60,7 +102,7 @@ READONLY_DENY_RULES = (
     "mcp(serena/jetbrains_debug)",
 ) + DELEGATION_DENY_RULES
 
-# Explicit allowlist matching AGY 1.5.16 Go flag grammar (-flag / --flag, =val / separate val).
+# Explicit allowlist matching AGY 1.5.17 Go flag grammar (-flag / --flag, =val / separate val).
 PINNED_FLAGS = {"agent", "model", "effort"}
 HELP_FLAGS = {"h", "help"}
 BOOL_FLAGS = {
@@ -95,10 +137,95 @@ ALLOWED_SETTINGS_TOP_KEYS = {"colorScheme", "useTerminalCursor", "permissions"}
 ALLOWED_PERMISSIONS_KEYS = {"deny"}
 
 
-def usage(stream=sys.stderr) -> None:
+def fail(msg: str, code: int = 2) -> None:
+    sys.stderr.write(f"Error: {msg}\n")
+    sys.exit(code)
+
+
+def load_account_profile() -> tuple[str, str, set[str] | None, set[str] | None]:
+    """Resolve (account_class, account_id, allowed_models, temporary_models) fail-closed."""
+    override_path = os.environ.get("AGY_PROFILE_CONFIG", "").strip()
+    if override_path:
+        cfg_path = override_path
+        must_exist = True
+    else:
+        cfg_path = os.path.expanduser("~/.gemini/config/account_profile.json")
+        must_exist = False
+
+    env_class = os.environ.get("AGY_ACCOUNT_CLASS", "").strip()
+
+    if not os.path.exists(cfg_path):
+        if must_exist:
+            fail(f"account profile config not found at '{cfg_path}'.")
+        if env_class and env_class != "hydrogen-only":
+            fail(
+                f"AGY_ACCOUNT_CLASS={env_class!r} requested without an explicit account_profile.json at '{cfg_path}' (fail-closed)."
+            )
+        acct_id = os.environ.get("AGY_ACCOUNT_ID", "").strip() or "agy00"
+        return "hydrogen-only", acct_id, None, None
+
+    try:
+        st = os.stat(cfg_path)
+    except OSError as exc:
+        fail(f"cannot stat account profile '{cfg_path}': {exc.strerror or exc}.")
+    if not stat.S_ISREG(st.st_mode):
+        fail(f"account profile '{cfg_path}' is not a regular file.")
+
+    try:
+        with open(cfg_path, "r", encoding="utf-8") as f:
+            parsed = json.load(f)
+    except (OSError, json.JSONDecodeError) as exc:
+        fail(f"invalid account profile JSON '{cfg_path}': {exc}.")
+
+    if not isinstance(parsed, dict):
+        fail(f"account profile '{cfg_path}' must be a JSON object.")
+
+    acct_class = parsed.get("account_class")
+    if not isinstance(acct_class, str) or acct_class not in PROFILE_ROLE_TABLES:
+        fail(
+            f"unsupported account_class {acct_class!r} in '{cfg_path}' "
+            f"(expected one of: {', '.join(sorted(PROFILE_ROLE_TABLES))})."
+        )
+
+    if env_class and env_class != acct_class:
+        fail(
+            f"conflicting account class AGY_ACCOUNT_CLASS={env_class!r} vs profile '{cfg_path}' ({acct_class!r})."
+        )
+
+    acct_id = parsed.get("account_id")
+    if not isinstance(acct_id, str) or not acct_id.strip():
+        acct_id = os.environ.get("AGY_ACCOUNT_ID", "").strip() or "unknown"
+    else:
+        acct_id = acct_id.strip()
+
+    allowed_models: set[str] | None = None
+    if "allowed_models" in parsed:
+        raw_allowed = parsed["allowed_models"]
+        if not isinstance(raw_allowed, list) or not all(
+            isinstance(m, str) and m.strip() for m in raw_allowed
+        ):
+            fail(f"account profile '{cfg_path}' has invalid allowed_models list.")
+        allowed_models = {m.strip() for m in raw_allowed}
+
+    temporary_models: set[str] | None = None
+    if "temporary_models" in parsed:
+        raw_temp = parsed["temporary_models"]
+        if isinstance(raw_temp, dict):
+            temporary_models = {k.strip() for k in raw_temp.keys() if isinstance(k, str) and k.strip()}
+        elif isinstance(raw_temp, list) and all(isinstance(m, str) and m.strip() for m in raw_temp):
+            temporary_models = {m.strip() for m in raw_temp}
+        else:
+            fail(f"account profile '{cfg_path}' has invalid temporary_models definition.")
+
+    return acct_class, acct_id, allowed_models, temporary_models
+
+
+def usage(stream=sys.stderr, acct_class: str = "hydrogen-only") -> None:
     prog = os.path.basename(sys.argv[0]) if sys.argv else "agy-role"
+    roles = "|".join(PROFILE_ROLE_TABLES[acct_class].keys())
     stream.write(
-        f"Usage: {prog} <researcher|implementer-lite|implementer|planner|reviewer> [options]\n"
+        f"Usage: {prog} <{roles}> [options]\n"
+        f"Active profile class: {acct_class}\n"
         "Supported options:\n"
         "  -p, --print, --prompt <text>       Run single prompt non-interactively\n"
         "  -i, --prompt-interactive <text>    Run initial prompt interactively\n"
@@ -117,11 +244,6 @@ def usage(stream=sys.stderr) -> None:
         "  --settings <json-or-file>          Restricted to colorScheme, useTerminalCursor, permissions.deny\n"
         "  -h, --help                         Show this help\n"
     )
-
-
-def fail(msg: str, code: int = 2) -> None:
-    sys.stderr.write(f"Error: {msg}\n")
-    sys.exit(code)
 
 
 def _split_flag(token: str):
@@ -147,22 +269,52 @@ def _validate_value_flag(name: str, val: str) -> None:
         fail("--print-timeout requires a non-empty duration.")
 
 
-def parse_args(argv: list[str]):
+def parse_args(
+    argv: list[str],
+    acct_class: str,
+    allowed_models: set[str] | None,
+    temporary_models: set[str] | None = None,
+):
+    role_table = PROFILE_ROLE_TABLES[acct_class]
+
     if len(argv) < 2:
-        usage(sys.stderr)
+        usage(sys.stderr, acct_class)
         sys.exit(2)
 
     role = argv[1]
     if role in ("-h", "--h", "-help", "--help"):
-        usage(sys.stdout)
+        usage(sys.stdout, acct_class)
         sys.exit(0)
 
-    if role not in ROLE_CONFIG:
+    if role not in role_table:
+        if role in FULL_GEMINI_4_ROLES and acct_class != "full-gemini-4":
+            fail(
+                f"Role '{role}' requires a 'full-gemini-4' account profile "
+                f"(active class: '{acct_class}'). No silent model substitution performed."
+            )
+        valid = ", ".join(role_table.keys())
+        fail(f"Unknown role '{role}' for profile class '{acct_class}'. Valid roles: {valid}")
+
+    agent_name, model, effort, restricted = role_table[role]
+    if role in TEMPORARY_ROLES:
+        retires_on, replacement = TEMPORARY_ROLES[role]
+        permitted_temp = temporary_models if temporary_models is not None else set()
+        if allowed_models is not None and model not in allowed_models and model not in permitted_temp:
+            fail(
+                f"Temporary model '{model}' required by role '{role}' (retires {retires_on}) "
+                f"is not permitted in this account profile. Use {replacement}. "
+                "No silent model substitution performed."
+            )
+        sys.stderr.write(
+            f"[TEMPORARY MODEL] Role '{role}' uses '{model}' (scheduled retirement: {retires_on}). "
+            f"Primary replacement: {replacement}.\n"
+        )
+    elif allowed_models is not None and model not in allowed_models:
         fail(
-            f"Unknown role '{role}'. Valid roles: researcher, implementer-lite, implementer, planner, reviewer"
+            f"Model '{model}' required by role '{role}' is not in this account profile's "
+            f"verified allowed_models list. No silent model substitution performed."
         )
 
-    model, effort, restricted = ROLE_CONFIG[role]
     rest = argv[2:]
     forwarded: list[str] = []
     caller_settings_raw: str | None = None
@@ -174,7 +326,7 @@ def parse_args(argv: list[str]):
             if i + 1 < len(rest):
                 fail(
                     f"unexpected arguments after '--' ({rest[i + 1]!r}); "
-                    "AGY 1.5.16 rejects positional arguments. Pass prompts via -p/--print/--prompt or -i/--prompt-interactive."
+                    "AGY rejects positional arguments. Pass prompts via -p/--print/--prompt or -i/--prompt-interactive."
                 )
             forwarded.append("--")
             break
@@ -187,12 +339,14 @@ def parse_args(argv: list[str]):
         if name in HELP_FLAGS:
             if has_eq and attached_val not in GO_BOOL_VALUES:
                 fail(f"invalid boolean value '{attached_val}' for flag '{arg}'.")
-            usage(sys.stdout)
+            usage(sys.stdout, acct_class)
             sys.exit(0)
 
         if name in PINNED_FLAGS:
+            effort_desc = f" --effort {effort}" if effort else ""
             fail(
-                f"Conflicting flag '{arg}' rejected. Role '{role}' enforces --agent {role} --model {model} --effort {effort}."
+                f"Conflicting flag '{arg}' rejected. Role '{role}' enforces "
+                f"--agent {agent_name} --model {model}{effort_desc}."
             )
 
         if name in BOOL_FLAGS:
@@ -234,7 +388,7 @@ def parse_args(argv: list[str]):
 
         fail(f"unsupported or unknown flag '{arg}'.")
 
-    return role, model, effort, restricted, caller_settings_raw, forwarded
+    return role, agent_name, model, effort, restricted, caller_settings_raw, forwarded
 
 
 def load_and_merge_settings(caller_raw: str | None, restricted: bool) -> str:
@@ -309,23 +463,34 @@ def load_and_merge_settings(caller_raw: str | None, restricted: bool) -> str:
 
 
 def main() -> None:
-    role, model, effort, restricted, caller_settings_raw, forwarded = parse_args(sys.argv)
+    acct_class, acct_id, allowed_models, temporary_models = load_account_profile()
+    role, agent_name, model, effort, restricted, caller_settings_raw, forwarded = parse_args(
+        sys.argv, acct_class, allowed_models, temporary_models
+    )
     merged_settings = load_and_merge_settings(caller_settings_raw, restricted)
 
     agy_cmd = os.environ.get("AGY_BIN") or "agy"
-    os.environ["AGY_ROLE"] = role
+    os.environ["AGY_ROLE"] = agent_name
+    os.environ["AGY_REQUESTED_ROLE"] = role
+    os.environ["AGY_REQUESTED_MODEL"] = model
+    os.environ["AGY_REQUESTED_EFFORT"] = effort or "default"
+    os.environ["AGY_ACCOUNT_CLASS"] = acct_class
+    os.environ["AGY_ACCOUNT_ID"] = acct_id
+
     cmd = [
         agy_cmd,
         "--agent",
-        role,
+        agent_name,
         "--model",
         model,
-        "--effort",
-        effort,
+    ]
+    if effort:
+        cmd.extend(["--effort", effort])
+    cmd.extend([
         "--settings",
         merged_settings,
         *forwarded,
-    ]
+    ])
     try:
         os.execvp(agy_cmd, cmd)
     except FileNotFoundError:

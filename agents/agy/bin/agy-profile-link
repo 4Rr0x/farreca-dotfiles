@@ -1,0 +1,310 @@
+#!/usr/bin/env python3
+"""Configure an isolated AGY account profile home without duplicating shared dotfiles.
+
+Dry-run by default (--apply required to mutate files).
+Links shared agents, hooks, agy-role, policies, and skills (via skills.json) from the
+canonical real-home dotfiles installation while isolating per-account auth, settings.json,
+mcp_config.json, and account_profile.json.
+"""
+
+from __future__ import annotations
+
+import argparse
+import datetime
+import json
+import os
+import shutil
+import sys
+import tempfile
+from pathlib import Path
+
+FULL_GEMINI_4_ALLOWED_MODELS = [
+    "gemini-4-neon-low",
+    "gemini-4-neon-medium",
+    "gemini-4-neon-high",
+    "gemini-4-neon-xhigh",
+    "gemini-4-carbon-low",
+    "gemini-4-carbon-medium",
+    "gemini-4-carbon-high",
+    "gemini-4-hydrogen-low",
+    "gemini-4-hydrogen-medium",
+    "gemini-4-hydrogen-high",
+    "gemini-4-hydrogen-xhigh",
+    "gemini-pro-orchestrator-neon",
+    "gemini-pro-orchestrator",
+]
+
+FULL_GEMINI_4_TEMPORARY_MODELS = {
+    "gemini-4-argon-high": {
+        "status": "temporary_optional",
+        "retires_on": "2026-11-30",
+        "replacement": "gemini-4-carbon-high",
+        "roles": ["auditor-argon", "architect-argon"],
+    }
+}
+
+FULL_GEMINI_4_EXPERIMENTAL_MODELS = [
+    "gemini-4-argon-low",
+    "gemini-4-argon-medium",
+    "gemini-4-argon-high",
+    "gemini-pro-orchestrator-argon",
+]
+
+HYDROGEN_ONLY_ALLOWED_MODELS = [
+    "gemini-4-hydrogen-low",
+    "gemini-4-hydrogen-medium",
+    "gemini-4-hydrogen-high",
+    "gemini-4-hydrogen-xhigh",
+]
+
+DEFAULT_MODEL_BY_CLASS = {
+    "full-gemini-4": "Gemini 4 Neon (High)",
+    "hydrogen-only": "Gemini 4 Hydrogen (High)",
+}
+
+
+def _atomic_write_json(path: Path, data: dict, mode: int) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    payload = (json.dumps(data, indent=2) + "\n").encode("utf-8")
+    tmp_name = None
+    try:
+        with tempfile.NamedTemporaryFile("wb", dir=path.parent, delete=False) as tf:
+            tmp_name = tf.name
+            tf.write(payload)
+            tf.flush()
+            os.fsync(tf.fileno())
+        os.chmod(tmp_name, mode)
+        os.replace(tmp_name, path)
+        tmp_name = None
+    finally:
+        if tmp_name and os.path.exists(tmp_name):
+            try:
+                os.unlink(tmp_name)
+            except OSError:
+                pass
+
+
+def _backup(path: Path, backup_root: Path, profile_home: Path) -> None:
+    if not path.exists() or path.is_symlink():
+        return
+    rel = os.path.relpath(path, profile_home)
+    dest = backup_root / rel
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(path, dest)
+
+
+def _ensure_symlink(link_path: Path, target_path: Path, *, apply: bool, actions: list[dict]) -> None:
+    if not target_path.exists():
+        raise RuntimeError(f"Canonical shared source missing: {target_path}")
+    if link_path.is_symlink():
+        current = os.readlink(link_path)
+        if current == str(target_path):
+            actions.append({"path": str(link_path), "action": "SKIP", "detail": f"symlink -> {target_path}"})
+            return
+        actions.append({"path": str(link_path), "action": "UPDATE_SYMLINK", "detail": f"{current} -> {target_path}"})
+        if apply:
+            link_path.unlink()
+            link_path.symlink_to(target_path)
+        return
+    if link_path.exists():
+        raise RuntimeError(f"Refusing to overwrite non-symlink path: {link_path}")
+    actions.append({"path": str(link_path), "action": "CREATE_SYMLINK", "detail": f"-> {target_path}"})
+    if apply:
+        link_path.parent.mkdir(parents=True, exist_ok=True)
+        link_path.symlink_to(target_path)
+
+
+def configure_profile(
+    *,
+    real_home: Path,
+    profile_home: Path,
+    account_id: str,
+    account_class: str,
+    default_model: str | None,
+    apply: bool,
+) -> dict:
+    real_home = real_home.resolve()
+    profile_home = profile_home.resolve()
+    if real_home == profile_home:
+        raise RuntimeError("profile_home must be an isolated profile directory distinct from real_home")
+    if account_class not in DEFAULT_MODEL_BY_CLASS:
+        raise RuntimeError(f"Unsupported account_class: {account_class}")
+
+    resolved_default = default_model or DEFAULT_MODEL_BY_CLASS[account_class]
+    ts = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%d-%H%M%S")
+    backup_root = real_home / ".dotfiles-backup" / f"{ts}-{account_id}-profile"
+    actions: list[dict] = []
+
+    cfg_dir = profile_home / ".gemini" / "config"
+    shared_cfg = real_home / ".gemini" / "config"
+
+    # 1. Symlink centrally managed AGY agents, hooks, hooks.json, bin (zero duplication)
+    for rel in ("agents", "hooks", "hooks.json", "bin"):
+        _ensure_symlink(cfg_dir / rel, shared_cfg / rel, apply=apply, actions=actions)
+
+    # 2. Symlink shared engineering/rollback policies and tools under profile .config/agent-quality
+    shared_aq = real_home / ".config" / "agent-quality"
+    prof_aq = profile_home / ".config" / "agent-quality"
+    for rel in (
+        "engineering-policy.md",
+        "rollback-policy.md",
+        "failure-patterns.md",
+        "skills_registry.json",
+        "tools",
+    ):
+        src = shared_aq / rel
+        if src.exists():
+            _ensure_symlink(prof_aq / rel, src, apply=apply, actions=actions)
+
+    # 3. Native AGY skills.json pointing to shared ~/.agents/skills (zero duplication)
+    skills_json_path = cfg_dir / "skills.json"
+    desired_skills = {
+        "entries": [
+            {"path": str(real_home / ".agents" / "skills")}
+        ]
+    }
+    if skills_json_path.is_file() and json.loads(skills_json_path.read_text(encoding="utf-8")) == desired_skills:
+        actions.append({"path": str(skills_json_path), "action": "SKIP", "detail": "up-to-date"})
+    else:
+        actions.append({"path": str(skills_json_path), "action": "WRITE", "detail": "shared skills.json"})
+        if apply:
+            _backup(skills_json_path, backup_root, profile_home)
+            _atomic_write_json(skills_json_path, desired_skills, 0o644)
+
+    # 4. Per-account non-secret routing manifest: account_profile.json
+    profile_json_path = cfg_dir / "account_profile.json"
+    desired_profile = {
+        "schema_version": 1,
+        "account_id": account_id,
+        "account_class": account_class,
+        "default_model": resolved_default,
+        "swarm_enabled": account_class == "full-gemini-4",
+        "allowed_models": (
+            FULL_GEMINI_4_ALLOWED_MODELS
+            if account_class == "full-gemini-4"
+            else HYDROGEN_ONLY_ALLOWED_MODELS
+        ),
+        "temporary_models": (
+            FULL_GEMINI_4_TEMPORARY_MODELS if account_class == "full-gemini-4" else {}
+        ),
+        "experimental_models": (
+            FULL_GEMINI_4_EXPERIMENTAL_MODELS if account_class == "full-gemini-4" else []
+        ),
+        "deprecation_notices": (
+            {"argon": "Optional temporary model; scheduled retirement 2026-11-30. Primary replacement: Carbon High."}
+            if account_class == "full-gemini-4"
+            else {}
+        ),
+    }
+    if profile_json_path.is_file() and json.loads(profile_json_path.read_text(encoding="utf-8")) == desired_profile:
+        actions.append({"path": str(profile_json_path), "action": "SKIP", "detail": "up-to-date"})
+    else:
+        actions.append({"path": str(profile_json_path), "action": "WRITE", "detail": f"class={account_class}"})
+        if apply:
+            _backup(profile_json_path, backup_root, profile_home)
+            _atomic_write_json(profile_json_path, desired_profile, 0o644)
+
+    # 5. Per-account MCP config: initialize Serena entry while preserving unrelated servers
+    mcp_path = cfg_dir / "mcp_config.json"
+    serena_entry = {
+        "command": "serena",
+        "args": ["start-mcp-server", "--context=agent", "--project-from-cwd"],
+    }
+    existing_mcp: dict = {}
+    if mcp_path.is_file():
+        raw_mcp = mcp_path.read_text(encoding="utf-8").strip()
+        if raw_mcp:
+            parsed_mcp = json.loads(raw_mcp)
+            if not isinstance(parsed_mcp, dict):
+                raise RuntimeError(f"Malformed mcp_config.json (not a JSON object): {mcp_path}")
+            existing_mcp = parsed_mcp
+    servers = existing_mcp.get("mcpServers")
+    if servers is None:
+        servers = {}
+    if not isinstance(servers, dict):
+        raise RuntimeError(f"Invalid mcpServers in {mcp_path}")
+    if servers.get("serena") == serena_entry:
+        actions.append({"path": str(mcp_path), "action": "SKIP", "detail": "serena configured"})
+    elif "serena" in servers:
+        raise RuntimeError(f"Conflicting serena MCP entry in {mcp_path}; refusing to overwrite")
+    else:
+        updated_mcp = dict(existing_mcp)
+        updated_servers = dict(servers)
+        updated_servers["serena"] = serena_entry
+        updated_mcp["mcpServers"] = updated_servers
+        actions.append({"path": str(mcp_path), "action": "WRITE", "detail": "init serena MCP"})
+        if apply:
+            _backup(mcp_path, backup_root, profile_home)
+            _atomic_write_json(mcp_path, updated_mcp, 0o644)
+
+    # 6. Per-account settings.json: set default model while preserving existing preferences & workspaces
+    settings_path = profile_home / ".gemini" / "antigravity-cli" / "settings.json"
+    existing_settings: dict = {}
+    if settings_path.is_file():
+        raw_s = settings_path.read_text(encoding="utf-8").strip()
+        if raw_s:
+            parsed_s = json.loads(raw_s)
+            if not isinstance(parsed_s, dict):
+                raise RuntimeError(f"Malformed settings.json: {settings_path}")
+            existing_settings = parsed_s
+    if existing_settings.get("model") == resolved_default:
+        actions.append({"path": str(settings_path), "action": "SKIP", "detail": f"model={resolved_default}"})
+    else:
+        updated_settings = dict(existing_settings)
+        updated_settings["model"] = resolved_default
+        actions.append({"path": str(settings_path), "action": "WRITE", "detail": f"set model={resolved_default}"})
+        if apply:
+            _backup(settings_path, backup_root, profile_home)
+            _atomic_write_json(settings_path, updated_settings, 0o600)
+
+    return {
+        "ok": True,
+        "apply": apply,
+        "account_id": account_id,
+        "account_class": account_class,
+        "default_model": resolved_default,
+        "profile_home": str(profile_home),
+        "real_home": str(real_home),
+        "backup_root": str(backup_root) if apply and backup_root.exists() else None,
+        "actions": actions,
+    }
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("--real-home", required=True, help="Canonical home containing installed dotfiles")
+    ap.add_argument("--profile-home", required=True, help="Isolated AGY profile home directory")
+    ap.add_argument("--account-id", required=True, help="Non-secret account profile label (e.g. agy02)")
+    ap.add_argument(
+        "--account-class",
+        required=True,
+        choices=["hydrogen-only", "full-gemini-4"],
+        help="Account routing class",
+    )
+    ap.add_argument("--default-model", default=None, help="Override default model display name in settings.json")
+    ap.add_argument("--apply", action="store_true", help="Apply changes (dry-run by default)")
+    ap.add_argument("--json", action="store_true", help="Emit JSON output")
+    args = ap.parse_args(argv)
+
+    res = configure_profile(
+        real_home=Path(args.real_home),
+        profile_home=Path(args.profile_home),
+        account_id=args.account_id,
+        account_class=args.account_class,
+        default_model=args.default_model,
+        apply=args.apply,
+    )
+    if args.json:
+        print(json.dumps(res, indent=2))
+    else:
+        mode = "APPLY" if res["apply"] else "DRY-RUN"
+        print(f"=== AGY Profile Link ({mode}) [{res['account_id']} / {res['account_class']}] ===")
+        for a in res["actions"]:
+            print(f"  [{a['action']}] {a['path']} ({a['detail']})")
+        if res["backup_root"]:
+            print(f"Backups: {res['backup_root']}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
