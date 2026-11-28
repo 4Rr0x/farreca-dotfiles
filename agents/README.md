@@ -38,6 +38,9 @@ agents/
 │   │   └── astra_auditor.toml     # Astra read-only auditor (explicit user request only)
 │   ├── hooks/
 │   │   └── serena_remind_advisory.py # Converts serena remind deny into advisory context
+│   ├── profiles/                  # `codex --profile X` layers, deployed to ~/.codex/ (0600)
+│   │   ├── cao_developer.config.toml
+│   │   └── cao_supervisor.config.toml
 │   ├── rules/
 │   │   └── default.rules.template # Consolidated 25 allow rules
 │   └── templates/
@@ -353,6 +356,9 @@ The installer only places rendered `*.template` copies; it never writes `~/.clau
 Apply by hand: the Claude user-scope Serena MCP:
 `claude mcp add --scope user serena -- serena start-mcp-server --context=claude-code --project-from-cwd --enable-web-dashboard false`
 
+Apply by hand: if `~/.codex/config.toml` still has `[profiles.cao_developer]` / `[profiles.cao_supervisor]`, back it up
+and delete both tables; otherwise `codex --profile` is rejected even with the new profile files installed.
+
 Excluded, nothing to apply: the local-directory marketplace `claude-code-playground-mods` and its
 plugin `blast-radius`. The plugin is disabled in the installed configuration (`enabled: false` since
 2026-11-28 00:02) and the marketplace is a path on one machine. Do not add or enable either from this
@@ -371,7 +377,7 @@ python3 agents/tests/test_agy_rollback.py
 ```
 This verifies:
 1. Dry-run safety (zero file writes).
-2. Complete artifact deployment (54 global artifacts in `--scope global`; 36 AGY + shared targets in `--scope agy`).
+2. Complete artifact deployment (56 global artifacts in `--scope global`; 36 AGY + shared targets in `--scope agy`).
 3. Correct executable permissions (`755` on scripts/hooks, `600` on AGY `settings.json`).
 4. Template rendering (no residual `{{HOME}}` placeholders).
 5. Idempotent re-runs (zero clobbering, runtime settings and unrelated MCP servers preserved).

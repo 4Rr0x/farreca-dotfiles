@@ -82,6 +82,8 @@ BASE_ARTIFACTS: List[Tuple[str, str, int, bool, str]] = [
     ("codex/rules/default.rules.template", ".codex/rules/default.rules.template", 0o644, True, "codex"),
     ("codex/templates/config.toml.template", ".codex/config.toml.template", 0o644, True, "codex"),
     ("codex/templates/hooks.json.template", ".codex/hooks.json.template", 0o644, True, "codex"),
+    ("codex/profiles/cao_developer.config.toml", ".codex/cao_developer.config.toml", 0o600, False, "codex"),
+    ("codex/profiles/cao_supervisor.config.toml", ".codex/cao_supervisor.config.toml", 0o600, False, "codex"),
     # 5. AGY Multi-Account Architecture (Immutable Managed Artifacts)
     ("agy/agents/researcher/agent.md", ".gemini/config/agents/researcher/agent.md", 0o644, False, "agy"),
     ("agy/agents/implementer-lite/agent.md", ".gemini/config/agents/implementer-lite/agent.md", 0o644, False, "agy"),

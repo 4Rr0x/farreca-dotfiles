@@ -33,14 +33,6 @@ source = "https://github.com/DietrichGebert/ponytail.git"
 [plugins."ponytail@ponytail"]
 enabled = true
 
-[profiles.cao_developer]
-approval_policy = "never"
-sandbox_mode = "workspace-write"
-
-[profiles.cao_supervisor]
-approval_policy = "never"
-sandbox_mode = "read-only"
-
 [tui]
 screen_reader_detection_done = true
 

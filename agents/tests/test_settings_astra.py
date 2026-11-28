@@ -16,6 +16,7 @@ from safe_installer import SafeInstaller  # noqa: E402
 
 SOURCE = "codex/agents/astra_auditor.toml"
 DEST = ".codex/agents/astra_auditor.toml"
+PROFILES = {"cao_developer": "workspace-write", "cao_supervisor": "read-only"}
 
 # Pinned: removing a deny/ask entry, or widening allow, must be a deliberate change here too.
 DENY = [f"mcp__serena__{name}" for name in (
@@ -72,9 +73,80 @@ class ClaudeSettingsTemplate(unittest.TestCase):
     def test_codex_effort_and_profiles(self):
         config = tomllib.loads(read("codex/templates/config.toml.template").decode())
         self.assertEqual(config["model_reasoning_effort"], "high")
-        self.assertEqual(config["profiles"], {
-            "cao_developer": {"approval_policy": "never", "sandbox_mode": "workspace-write"},
-            "cao_supervisor": {"approval_policy": "never", "sandbox_mode": "read-only"}})
+        # codex rejects `--profile X` while config.toml still holds [profiles.X].
+        self.assertNotIn("profiles", config)
+        self.assertNotIn("profile", config)
+        for name, sandbox in PROFILES.items():
+            self.assertEqual(tomllib.loads(read(f"codex/profiles/{name}.config.toml").decode()),
+                             {"approval_policy": "never", "sandbox_mode": sandbox})
+
+
+class CodexProfiles(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory(prefix="profile-home-")
+        self.addCleanup(temp.cleanup)
+        self.home = temp.name
+        self.files = {f".codex/{name}.config.toml":
+                      f'approval_policy = "never"\nsandbox_mode = "{sandbox}"\n'.encode()
+                      for name, sandbox in PROFILES.items()}
+
+    def apply(self) -> dict:
+        return SafeInstaller(agents_root=AGENTS, target_root=self.home, mode="apply").run()
+
+    def state(self, relative):
+        path = os.path.join(self.home, relative)
+        info = os.stat(path)
+        with open(path, "rb") as f:
+            return f.read(), info.st_mode & 0o777, info.st_ino, info.st_mtime_ns
+
+    def write(self, relative, payload):
+        path = os.path.join(self.home, relative)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "wb") as f:
+            f.write(payload)
+        os.chmod(path, 0o600)
+
+    def statuses(self, result):
+        return {i["dest_rel"]: i["status"] for i in result["preflight"]["items"] if i["dest_rel"] in self.files}
+
+    def test_fresh_install_creates_both(self):
+        result = self.apply()
+        self.assertTrue(result["success"], result.get("conflicts"))
+        for relative, payload in self.files.items():
+            self.assertEqual(self.state(relative)[:2], (payload, 0o600))
+
+    def test_identical_unmanaged_files_are_left_alone(self):
+        for relative, payload in self.files.items():
+            self.write(relative, payload)
+        before = {r: self.state(r) for r in self.files}
+        for _ in range(2):  # adoption into the manifest, then a repeat run
+            result = self.apply()
+            self.assertTrue(result["success"], result.get("conflicts"))
+            self.assertEqual(self.statuses(result), dict.fromkeys(self.files, "UP_TO_DATE"))
+            self.assertEqual({r: self.state(r) for r in self.files}, before)
+            with open(os.path.join(self.home, ".config/agent-quality/dotfiles_manifest.json")) as f:
+                artifacts = json.load(f)["artifacts"]
+            for relative in self.files:
+                self.assertFalse(artifacts[relative]["created_by_installer"])
+
+    def test_modified_unmanaged_file_is_not_overwritten(self):
+        relative = ".codex/cao_supervisor.config.toml"
+        self.write(relative, self.files[relative] + b'model = "local"\n')
+        before = self.state(relative)
+        result = self.apply()
+        self.assertFalse(result["success"])
+        self.assertEqual(self.statuses(result)[relative], "UNMANAGED_CONFLICT")
+        self.assertEqual(self.state(relative), before)
+
+    def test_modified_managed_file_is_not_overwritten(self):
+        self.assertTrue(self.apply()["success"])
+        relative = ".codex/cao_developer.config.toml"
+        self.write(relative, self.files[relative] + b'model = "local"\n')
+        before = self.state(relative)
+        result = self.apply()
+        self.assertFalse(result["success"])
+        self.assertEqual(self.statuses(result)[relative], "LOCALLY_MODIFIED_CONFLICT")
+        self.assertEqual(self.state(relative), before)
 
 
 class AstraAuditor(unittest.TestCase):
