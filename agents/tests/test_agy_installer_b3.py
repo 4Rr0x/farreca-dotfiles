@@ -49,6 +49,18 @@ class TestAgyInstallerB3(unittest.TestCase):
         with open(path, "r", encoding="utf-8") as f:
             return json.load(f)
 
+    def copy_source(self):
+        """Disposable agents source copy plus a runner bound to it."""
+        src_tmp = tempfile.mkdtemp(prefix="b3_src_")
+        self.addCleanup(shutil.rmtree, src_tmp, True)
+        src_root = os.path.join(src_tmp, "agents")
+        shutil.copytree(AGENTS_ROOT, src_root, ignore=shutil.ignore_patterns("__pycache__"))
+
+        def run(mode="apply", scope="agy"):
+            return safe_installer.SafeInstaller(src_root, self.tmp, mode=mode, scope=scope).run()
+
+        return src_root, run
+
     # 1. Completely fresh AGY installation + real AGY CLI discovery
     def test_01_fresh_agy_scoped_install_and_cli_discovery(self):
         p = self.run_installer(["--scope", "agy", "--apply", "--json"], use_shell=True)
@@ -433,6 +445,165 @@ class TestAgyInstallerB3(unittest.TestCase):
             ".agents/skills/solution_to_skill/SKILL.md",
         ):
             self.assertTrue(os.path.isfile(os.path.join(self.tmp, rel)), f"Missing {rel}")
+
+    # 15. UP_TO_DATE rows with a stale manifest pin are rebaselined on apply
+    def test_15_stale_pins_rebaselined_without_touching_targets(self):
+        src_root, run = self.copy_source()
+
+        def write(path, text):
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(text)
+
+        rel = ".config/agent-quality/rollback-policy.md"
+        source_rel = next(a[0] for a in safe_installer.BASE_ARTIFACTS if a[1] == rel)
+        source, target = os.path.join(src_root, source_rel), os.path.join(self.tmp, rel)
+        # Pre-existing target, so its row records created_by_installer=False
+        os.makedirs(os.path.dirname(target), exist_ok=True)
+        shutil.copyfile(source, target)
+        # Global install first, so claude/codex rows exist with targets on disk
+        self.assertTrue(run(scope="global")["success"])
+        self.assertFalse(self.load_manifest()["artifacts"][rel]["created_by_installer"])
+        other_scope = (".claude/CLAUDE.md", ".codex/AGENTS.md")
+        manifest_path = os.path.join(self.tmp, safe_installer.MANIFEST_REL_PATH)
+        mcp_rel = safe_installer.AGY_MCP_CONFIG_REL
+
+        # Matching rows are not rewritten
+        rows_before = self.load_manifest()["artifacts"]
+        self.assertTrue(run()["success"])
+        self.assertEqual(self.load_manifest()["artifacts"], rows_before)
+
+        # Target edited locally, then source updated to match; serena pin also stale
+        write(target, "X\n")
+        write(source, "X\n")
+        manifest = self.load_manifest()
+        manifest["artifacts"][mcp_rel]["managed_entries"]["mcpServers.serena"]["installed_sha256"] = "0" * 64
+        for r in other_scope:
+            manifest["artifacts"][r]["installed_sha256"] = "0" * 64
+        write(manifest_path, json.dumps(manifest))
+        stale = manifest["artifacts"]
+        self.assertFalse(stale[mcp_rel]["managed_entries"]["mcpServers.serena"]["pre_change_present"])
+
+        def fingerprint(path):
+            st = os.stat(path)
+            return (sha256_file(path), st.st_ino, st.st_mtime_ns, st.st_mode)
+
+        targets = [target, os.path.join(self.tmp, mcp_rel)]
+        fingerprints = [fingerprint(t) for t in targets]
+
+        before = sha256_file(manifest_path)
+        self.assertTrue(run("dry-run")["success"])
+        self.assertEqual(sha256_file(manifest_path), before)
+
+        res = run()
+        self.assertTrue(res["success"])
+        self.assertEqual(res["executed"], [])
+        self.assertIsNone(res["backup_dir"])
+        self.assertEqual([fingerprint(t) for t in targets], fingerprints)
+        rows = self.load_manifest()["artifacts"]
+        self.assertEqual(rows[rel]["installed_sha256"], sha256_file(source))
+        self.assertEqual(
+            rows[mcp_rel]["managed_entries"]["mcpServers.serena"]["installed_sha256"],
+            rows_before[mcp_rel]["managed_entries"]["mcpServers.serena"]["installed_sha256"],
+        )
+        # Only the pin and last_updated change on a rebaselined row
+        for r in (rel, mcp_rel):
+            expected = json.loads(json.dumps(stale[r]))
+            expected["last_updated"] = rows[r]["last_updated"]
+            if r == rel:
+                expected["installed_sha256"] = sha256_file(source)
+            else:
+                expected["managed_entries"]["mcpServers.serena"] = rows_before[r]["managed_entries"]["mcpServers.serena"]
+            self.assertEqual(rows[r], expected)
+        for r in rows:
+            if r not in (rel, mcp_rel):
+                self.assertEqual(rows[r], stale[r])
+
+        # A subsequent source change is a clean UPDATE
+        write(source, "Y\n")
+        res = run()
+        self.assertTrue(res["success"], res.get("conflicts"))
+        self.assertEqual(res["executed"], [rel])
+
+        # Target differing from both baseline and desired still halts, manifest unchanged
+        write(target, "LOCAL\n")
+        write(source, "Z\n")
+        manifest = self.load_manifest()
+        manifest["artifacts"][mcp_rel]["managed_entries"]["mcpServers.serena"]["installed_sha256"] = "0" * 64
+        manifest["artifacts"]["GEMINI.md"]["installed_sha256"] = "0" * 64  # stale but up to date
+        write(manifest_path, json.dumps(manifest))
+        before = sha256_file(manifest_path)
+        res = run()
+        self.assertFalse(res["success"])
+        self.assertTrue(any("LOCALLY_MODIFIED_CONFLICT" in c for c in res["conflicts"]))
+        self.assertEqual(sha256_file(manifest_path), before)
+
+    # 16. A literal disabled=false is neutral for both UP_TO_DATE and the clean-update baseline
+    def test_16_serena_disabled_false_is_clean_update_real_divergence_conflicts(self):
+        src_root, run = self.copy_source()
+        template = os.path.join(src_root, safe_installer.AGY_MCP_TEMPLATE_REL)
+        mcp_path = os.path.join(self.tmp, safe_installer.AGY_MCP_CONFIG_REL)
+
+        def read(path):
+            with open(path, "r", encoding="utf-8") as f:
+                return json.load(f)
+
+        def edit_serena(path, **changes):
+            data = read(path)
+            data["mcpServers"]["serena"].update(changes)
+            with open(path, "w", encoding="utf-8") as f:
+                json.dump(data, f)
+
+        def pin():
+            row = self.load_manifest()["artifacts"][safe_installer.AGY_MCP_CONFIG_REL]
+            return row["managed_entries"]["mcpServers.serena"]["installed_sha256"]
+
+        def assert_clean_update(args):
+            edit_serena(template, args=args)
+            res = run()
+            self.assertTrue(res["success"], res.get("conflicts"))
+            # The template is also deployed as its own immutable artifact
+            self.assertEqual(
+                res["executed"], [".gemini/config/mcp_config.json.template", safe_installer.AGY_MCP_CONFIG_REL]
+            )
+            self.assertEqual(read(mcp_path)["mcpServers"]["serena"]["args"], args)
+
+        self.assertTrue(run()["success"])
+        # Pins recorded before normalization (raw template hash) stay valid
+        self.assertEqual(pin(), safe_installer.canonical_json_sha256(read(template)["mcpServers"]["serena"]))
+
+        # Plain SKIP, then template change
+        edit_serena(mcp_path, disabled=False)
+        self.assertEqual(run()["executed"], [])
+        assert_clean_update(["v2"])
+
+        # Rebaseline of a stale pin, then template change
+        edit_serena(mcp_path, disabled=False)
+        manifest = self.load_manifest()
+        manifest["artifacts"][safe_installer.AGY_MCP_CONFIG_REL]["managed_entries"]["mcpServers.serena"][
+            "installed_sha256"
+        ] = "0" * 64
+        with open(os.path.join(self.tmp, safe_installer.MANIFEST_REL_PATH), "w", encoding="utf-8") as f:
+            json.dump(manifest, f)
+        self.assertEqual(run()["executed"], [])
+        assert_clean_update(["v3"])
+
+        # A template that spells out the default must not strand its own pin
+        edit_serena(template, disabled=False)
+        self.assertTrue(run()["success"])
+        assert_clean_update(["v4"])
+
+        # Real divergence still conflicts
+        clean = read(mcp_path)
+        edit_serena(template, args=["v5"])
+        for divergence in ({"disabled": True}, {"disabled": False, "args": ["local"]}, {"disabled": 0}):
+            with open(mcp_path, "w", encoding="utf-8") as f:
+                json.dump(clean, f)
+            edit_serena(mcp_path, **divergence)
+            before = sha256_file(mcp_path)
+            res = run()
+            self.assertFalse(res["success"], divergence)
+            self.assertTrue(any("CONFLICTING_SERENA_CONFIG" in c for c in res["conflicts"]), divergence)
+            self.assertEqual(sha256_file(mcp_path), before)
 
 
 if __name__ == "__main__":

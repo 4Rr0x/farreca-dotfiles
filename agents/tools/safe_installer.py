@@ -534,7 +534,7 @@ class SafeInstaller:
             return
 
         item["desired_entry"] = desired_serena
-        item["desired_hash"] = canonical_json_sha256(desired_serena)
+        item["desired_hash"] = canonical_json_sha256(_normalize_serena_entry(desired_serena))
 
         sec_err = self._validate_dest_security(dest_full, root_scope)
         if sec_err:
@@ -594,7 +594,7 @@ class SafeInstaller:
             item["sync_state"] = "synchronized"
             return
 
-        current_serena_hash = canonical_json_sha256(existing_serena)
+        current_serena_hash = canonical_json_sha256(_normalize_serena_entry(existing_serena))
         if baseline_serena_hash is not None and current_serena_hash == baseline_serena_hash:
             item["status"] = "MANAGED_CLEAN_UPDATE"
             item["action"] = "UPDATE"
@@ -798,7 +798,7 @@ class SafeInstaller:
         tmpl_bytes = self._render_content(src_full, True)
         tmpl_json = json.loads(tmpl_bytes.decode("utf-8"))
         desired_serena = tmpl_json["mcpServers"]["serena"]
-        if canonical_json_sha256(desired_serena) != item["desired_hash"]:
+        if canonical_json_sha256(_normalize_serena_entry(desired_serena)) != item["desired_hash"]:
             raise RuntimeError(f"SOURCE_MUTATED_HALT: Source template {src_full} changed during deployment")
 
         if os.path.lexists(dest_full):
@@ -1049,6 +1049,13 @@ class SafeInstaller:
                         existing is None
                         or "ownership" not in existing
                         or existing.get("sync_state") != item["sync_state"]
+                        # A stale pin on an up-to-date target would turn the next source change into a false conflict
+                        or (ownership == OWNERSHIP_IMMUTABLE and existing.get("installed_sha256") != item["desired_hash"])
+                        or (
+                            ownership == OWNERSHIP_CONFIG_ENTRY
+                            and ((existing.get("managed_entries") or {}).get("mcpServers.serena") or {}).get("installed_sha256")
+                            != item["desired_hash"]
+                        )
                         or (
                             ownership == OWNERSHIP_RUNTIME_FIELD
                             and (existing.get("initialized_fields", {}).get("model", {}).get("observed_value") != item.get("observed_model"))

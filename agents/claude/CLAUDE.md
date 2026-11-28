@@ -39,3 +39,17 @@
 # graphify
 - **graphify** (`~/.claude/skills/graphify/SKILL.md`) - any input to knowledge graph. Trigger: `/graphify`
 When the user types `/graphify`, use the installed graphify skill or instructions before doing anything else.
+
+# External AGY read-only delegation
+
+Use this for a user-authorized, bounded read-only leaf task. Google does not support this consumer OAuth integration with third-party coding agents.
+
+```bash
+~/.local/bin/agy-delegate --live --caller claude-code --worker agy02 --role reviewer \
+  --model gemini-4-carbon-high --workspace "$(pwd -P)" \
+  --prompt-file /tmp/agy-task.txt --timeout 30
+```
+
+Create the UTF-8 prompt file first. Select a trusted canonical workspace under your home or `/tmp` and an explicit eligible profile with its pinned role and model. `agy00` and `agy02` are eligible. `agy01` is for runtime diagnostics. Caller labels are attribution metadata. Pass the native session UUID with `--parent-session-id` when available.
+
+Use existing native subagents for their assigned roles and retain the normal review and independent audit requirements. External write delegation is disabled. Stop on provider rejection and keep the selected account fixed for the request.
