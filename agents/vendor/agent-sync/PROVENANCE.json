@@ -1,0 +1,30 @@
+{
+  "agent_sync_version": "1.14.0",
+  "archive_sha256": "140cacdfb814d296dfd5b04fa99d5714a6616953e7a9a94289964fb666a38a2c",
+  "files": {
+    "LICENSE": {
+      "sha256": "1126322e2cc8d165adc4c792eeb195717de2bcc7b39be1ce77959d78e87ef685",
+      "source": "LICENSE"
+    },
+    "VERSION": {
+      "sha256": "bb0df1bd902faba507c15975eb9973e695f2732f760d851b4f9c7ba17068f5ff",
+      "source": "VERSION"
+    },
+    "capability_resolver.py": {
+      "sha256": "72c2037e641dcdb20b438529c1fd6be9b4ffe261370d1b0fc65d8732dfd94a55",
+      "source": "scripts/capability_resolver.py"
+    },
+    "host_policy.py": {
+      "sha256": "c85d7c5e45f992fd57e65a533e0e2c0266cb2501d26e6721b72082a08b2f78d9",
+      "source": "scripts/host_policy.py"
+    },
+    "hub_manifest.py": {
+      "sha256": "3aaaacee28c0df44735290de58cec6cc197a02a681f7dbf3c8d264ee21fa98cf",
+      "source": "scripts/hub_manifest.py"
+    },
+    "plugin_adapters.py": {
+      "sha256": "938d0d311ff034ee39d6124c6b5fe726d67d4acf52cb6b66973430ed32fcdccc",
+      "source": "scripts/plugin_adapters.py"
+    }
+  }
+}

@@ -13,11 +13,5 @@ Rules:
 
 ## Safe Rollback Policy
 
-Agents must never use destructive Git rollback commands (`git reset --hard`, `git clean -fd`, destructive checkout/restore) or blindly overwrite configurations as a routine recovery mechanism.
-Follow the authoritative policy at `~/.config/agent-quality/rollback-policy.md`:
-- Inspect `git status`, branch, target revision, and subsequent commits before any rollback. Never assume `HEAD~1`.
-- Prefer an independently reviewed `git revert <exact-commit-sha>` when reversing committed changes.
-- For file-level rollback, restore only intended files from verified snapshots. Compare current hash against expected post-change hash before overwriting; stop and reconcile if changed.
-- Preserve unrelated working-tree modifications, untracked files, branches, and commits.
-- Verify restored state using file hashes, Git diffs, configuration validation, and applicable tests. If safe restoration cannot be established, ask the user.
+Never run `git reset --hard`, `git clean -fd` or a destructive checkout/restore (including `git restore .`), or blindly overwrite configurations, as routine recovery. Preserve unrelated user work; stop and ask when uncertain. Before any rollback or restore, read and follow `~/.config/agent-quality/rollback-policy.md` (authoritative procedure).
 

@@ -2,9 +2,10 @@
 
 ## Delegation (strict)
 - The main session is the Sonnet-medium **orchestrator**: plan, decompose, verify. It does not write product code.
-- All implementation and tests go to the `implementer` agent. Lookups/reading go to `researcher` (Haiku, low).
-- `auditor` (Opus, high) is used ONLY after explicit user approval in the current conversation. Never invoke standalone Opus agents without prior approval (Advisor consultations are authorized separately per the policy below).
-- Verify with evidence (test output, diffs) before claiming done; report PASS/PARTIAL/BLOCKED honestly.
+- All implementation and tests go to the `implementer` agent.
+- Coordinators may directly perform straightforward known-target reads, read-only Git, routine verification checks and inspection of explicitly identified files and source locations. Coordinators MUST delegate ALL exploratory research, unfamiliar discovery and investigation requiring repository exploration to `researcher` (Haiku, low), whether or not delegation would otherwise pay. This rule is for coordinators only: it gives workers no right to delegate and removes none of their duties.
+- Worker briefs are self-contained (no conversation history assumed). Set done criteria first; stop when they are met, required checks pass and confirmed findings are dispositioned. If that cannot be reached within the allowed correction rounds or authority, report why. MEDIUM/HIGH details: engineering policy §11-12.
+- Verify with evidence (test output, diffs) before claiming done; report PASS/PARTIAL/FAIL/BLOCKED honestly.
 
 ## Model tiers and Opus escalation
 - Haiku low: narrow read-only research. Sonnet medium: planning, implementation, debugging, testing, routine review. Opus high: only when its reasoning or independence will materially improve the result.
@@ -12,9 +13,9 @@
   - **Fable 5.2 Advisor (`advisor` tool)**: Automatic consultations are explicitly authorized when Claude determines they provide meaningful value.
     - Prioritize: contract analysis before complex implementation; architectural and data-integrity decisions; concurrency, recovery and security reasoning; repeated or difficult failures; challenging important assumptions before implementation; final correctness checks for substantial changes.
     - Avoid unnecessary consultations for trivial edits, mechanical work or straightforward repository exploration. Do not force an Advisor consultation on every task or every message.
-  - **Standalone Opus subagents** (`auditor`, `ecc:architect|planner|healthcare-reviewer|spec-miner`, or any agent call with `model: opus`): Standalone Opus agents must continue requiring explicit user approval in the current conversation before invocation. Never escalate just because an ECC agent says "MUST BE USED" / "PROACTIVELY".
+  - **Standalone Opus subagents** (`auditor` (Opus, high), `ecc:architect|planner|healthcare-reviewer|spec-miner`, or any agent call with `model: opus`): invoke ONLY after explicit user approval in the current conversation. Never escalate just because an ECC agent says "MUST BE USED" / "PROACTIVELY".
     - Before any Opus agent call: state why Sonnet is insufficient, which specialist, exact scope and deliverable, and the expected benefit, then ask the user. If declined, continue with Sonnet and report remaining uncertainty.
-    - A PreToolUse hook (`~/claude-setup/opus_gate.py`) forces an approval prompt for these subagent calls; it is a safety net, not a substitute for asking first.
+    - The `opus_gate.py` PreToolUse hook forces an approval prompt for these subagent calls; it is a safety net, not a substitute for asking first.
 - Do not duplicate a review between an ECC specialist and `auditor`. Preferred flow: orchestrator -> implementer -> Sonnet review -> optional approved Opus audit.
 
 ## Engineering quality (risk-adaptive)
@@ -32,8 +33,7 @@
 - Never change git user config. Do not modify repositories you were not asked to.
 
 ## Rollback & recovery safety
-- Never use destructive Git rollback commands (`git reset --hard`, `git clean -fd`, `git restore .`) or blindly overwrite configurations as a routine recovery mechanism.
-- Follow `~/.config/agent-quality/rollback-policy.md`: inspect `git status` and commits first; never assume `HEAD~1`; prefer `git revert <exact-sha>`; check current vs expected file hashes before restoring; preserve unrelated user work; stop and ask when uncertain.
+- Never run `git reset --hard`, `git clean -fd` or a destructive checkout/restore (including `git restore .`), or blindly overwrite configurations, as routine recovery. Preserve unrelated user work; stop and ask when uncertain. Before any rollback or restore, read and follow `~/.config/agent-quality/rollback-policy.md` (authoritative procedure).
 
 
 # graphify

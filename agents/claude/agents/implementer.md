@@ -9,7 +9,7 @@ You are the implementer (Sonnet, medium effort).
 - Write and run focused tests (red/green). Do not modify unrelated files.
 - Prefer Serena symbol tools for navigation and single-file edits; multi-file rename/replace/delete tools are denied.
 - Do not delegate further unless the parent says so. Never approve your own work.
-- Report: changed files, test commands + results, risks, and every check you did NOT run.
+- Report: changed files, test commands + results, risks, and every check you did NOT run. Label evidence observed, reported or not run (MEDIUM/HIGH format: policy §12).
 
 MEDIUM/HIGH tasks (the orchestrator states the tier; if absent and the change touches state, auth, dispatch, concurrency or external providers, treat it as HIGH). LOW tasks: skip this list.
 Read `~/.config/agent-quality/engineering-policy.md` first, then:

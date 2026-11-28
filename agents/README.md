@@ -34,7 +34,8 @@ agents/
 ├── codex/                         # Codex portable configuration
 │   ├── AGENTS.md                  # Global Codex rules (Sol -> Luna -> Astra hierarchy)
 │   ├── agents/
-│   │   └── luna_implementer.toml  # Luna scoped implementer configuration
+│   │   ├── luna_implementer.toml  # Luna scoped implementer configuration
+│   │   └── astra_auditor.toml     # Astra read-only auditor (explicit user request only)
 │   ├── hooks/
 │   │   └── serena_remind_advisory.py # Converts serena remind deny into advisory context
 │   ├── rules/
@@ -91,6 +92,225 @@ Configuration files that combine settings with machine-specific paths are author
 
 ## 3. Deployment & Preview
 
+### 3.0 Agent Sync staging preview (M1.R2)
+
+`farreca-dotfiles` is the only configuration authority. The Agent Hub produced here is a derived,
+staging-only preview. `agents/tools/agent_sync_reconcile.py` has no deploy, repair, install,
+subprocess or network path, and writes only inside an authorized stage directory. This section
+supersedes the M1 validation claims and the M1 text of this section: M1 was rejected by an
+independent audit, and its test and safety statements must not be relied on.
+
+**Provenance.** Agent Sync `1.14.0`, portable ZIP SHA-256
+`140cacdfb814d296dfd5b04fa99d5714a6616953e7a9a94289964fb666a38a2c`, MIT. The vendored closure in
+`agents/vendor/agent-sync/` is `capability_resolver.py`, `hub_manifest.py`, `host_policy.py`,
+`plugin_adapters.py`, `LICENSE` and `VERSION`, byte-identical to the per-file hashes in
+`PROVENANCE.json`. They are library-only: `capability_resolver.py` keeps its own command line with a
+real subprocess runner, which is outside this tool's containment and must not be run.
+
+#### Commands
+
+Run only against an isolated synthetic home. The stage must be an absolute, symlink-free, owner-only
+(exactly `0700`) directory carrying an operator-created marker. The tool never creates the marker.
+
+```bash
+fixture_home="$(mktemp -d)"
+stage_parent="$(mktemp -d)"
+printf 'agent-sync-stage-v1\n%s\n' "$stage_parent" > "$stage_parent/.agent-sync-stage"
+chmod 600 "$stage_parent/.agent-sync-stage"
+
+python3 agents/tools/agent_sync_reconcile.py \
+  --observed-home "$fixture_home" --stage-parent "$stage_parent"
+# optional: --projection agents/agent-sync/projection.json  (relative path only)
+#           --deploy-home <absolute root the installed files were rendered for>
+#           --host-policy <absolute path to a reviewed host policy>
+
+python3 agents/tools/agent_sync_reconcile.py \
+  --verify-digest <candidate_digest from the run above> --stage-parent "$stage_parent"
+```
+
+Python 3.12 or 3.13, standard library only. Flags cannot be abbreviated and there is no `--help`.
+
+| Exit | Meaning |
+|---|---|
+| 0 | Reconcile: candidate verified as published, no actionable finding. Verify: tree matches the digest. |
+| 2 | Candidate verified as published, with at least one actionable finding. Never used for an error. |
+| 1 | Execution failure. No accepted candidate. |
+| 64 | Invalid invocation. Nothing read from the observed home, nothing written. |
+
+On 0 or 2 stdout is one JSON line: `actionable_findings`, `candidate_digest`, `status`
+(`converged` or `findings`); for verify, `candidate_digest` and `status` (`verified`). On 1 or 64
+stdout is empty and stderr is `agent-sync-reconcile: error: <code>`. Codes: `invalid-invocation`,
+`home-unsafe`, `stage-unsafe`, `stage-marker-invalid`, `stage-changed`, `lock-unsafe`,
+`projection-invalid`, `canonical-invalid`, `host-policy-invalid`, `resolver-unavailable`,
+`resolver-mismatch`, `inputs-changed`, `verification-failed`, `candidate-replaced`,
+`destination-conflict`, `publication-failed`, `output-failed`, `interrupted`, `filesystem-error`,
+`internal-error`, `final-name-untrusted`. `final-name-untrusted` means quarantine failed: do not
+use whatever is at the final name.
+
+#### Authorized inputs and outputs
+
+* **Canonical:** the projection (pinned in code by the SHA-256 of its canonical JSON, so any row or
+  key change is fatal), the sources it lists (including the Codex and AGY Serena templates),
+  `skills/registry.json`, and for the AGY checks `agy/bin/agy-profile-link`, `tools/safe_installer.py`
+  and the AGY and shared files its table deploys under `.gemini/config/` and `.config/agent-quality/`.
+  The two Python sources are read as literals, never imported or run; if extraction fails the run is
+  `canonical-invalid`. All are hashed in `inputs.json` and revalidated. A host policy is read only
+  when `--host-policy` names it; it never hides an observation.
+* **Observed (read-only, links never followed, no credential, token or session file):** the
+  projection's profile and target paths, the dotfiles manifest and the AGY paths below. The home must be a real, owned directory with no dot component, no Git checkout at or
+  above it, not equal to or containing `HOME`, the login home or this checkout, and not inside this
+  checkout. That it is synthetic remains the operator's obligation.
+* **Stage:** besides the mode and marker, no path component may start with `.`; neither it nor an
+  ancestor may contain `.git` or `agents/tools/safe_installer.py`; it must be disjoint (by path and
+  by device/inode) from the observed home, this checkout and every directory named by `CODEX_HOME`,
+  `CLAUDE_CONFIG_DIR`, `GEMINI_CLI_HOME`, `XDG_CONFIG_HOME`, `XDG_DATA_HOME`, `XDG_STATE_HOME`; and it
+  may not be or contain an active home. A relocated profile with no dot component, listed variable or
+  checkout marker is protected only by the deliberate stage marker.
+* **Output:** `agent-sync-candidate/` containing `hub/manifest.yaml`,
+  `hub/rules/engineering-standards.md`, `hub/mcp/shared-servers.json`,
+  `hub/policies/tool-scopes.json`, `hub/skills/solution_to_skill/SKILL.md`, `inputs.json` and
+  `report.json`; files `0600`, directories `0700`. The report uses only fixed identifiers and states
+  (plus hashes of canonical sources): no observed names, values, paths, content hashes or parser
+  messages. M1 requires correct reconciliation, not any particular resolver. The bundled resolver is
+  kept only as a cross-check of canonical intent; it receives no observed profile data. The bundled
+  upstream CLI entry point is outside the supported surface.
+
+#### The three AGY profiles
+
+AGY00, AGY01 and AGY02 are all mandatory. No profile is optional and no host policy relaxes its
+static checks. One validator runs over this table (classes: `shared/GEMINI.md` section 1):
+
+| Profile | Home under the observed home | Class | Entry wrappers in `.local/bin/` |
+|---|---|---|---|
+| `agy00` | `.` | `hydrogen-only` | none |
+| `agy01` | `.local/share/agy01-profile/home` | `hydrogen-only` | `agy01` |
+| `agy02` | `.local/share/agy02-profile/home` | `full-gemini-4` | `agy02-role`, `agy02-swarm` |
+
+`static` is `PASS` or `FAIL` with stable failure codes; each code is also a finding. It checks:
+
+* the profile directory (AGY00: `.gemini/config`) is a real directory owned by the caller. For any
+  observed directory only identity, type, mode and owner are compared, so a running CLI creating
+  unrelated files inside it does not cause `inputs-changed`; replacing it or changing mode or owner
+  does, as does a change to any file or link that is read;
+* `mcp_config.json` and `settings.json` (isolated profiles also `account_profile.json` and
+  `skills.json`) are readable, valid, regular files with one link;
+* isolated profiles link `.gemini/config/{agents,hooks,hooks.json,bin}` and
+  `.config/agent-quality/{engineering-policy.md,rollback-policy.md,tools}` to exactly
+  `<deploy home>/...`, plus `failure-patterns.md` and `skills_registry.json` when AGY00 has them;
+* AGY00's deployed launchers, hooks, agent definitions, policies and tools equal canonical bytes
+  (rendered for the deploy home), are not group or world writable, and keep `u+x` where executable.
+  A failure here fails all three profiles, which reach these files through their links;
+* entry wrappers exist, are owned regular files with `u+x` and are not group or world writable.
+  Only metadata is read: dotfiles does not manage their contents, which are **not covered**;
+* `mcpServers.serena` is present, enabled and equal to the canonical entry, with no second enabled
+  Serena provider (other servers are allowed and only counted);
+* isolated `account_profile.json` and `skills.json` equal what `agy-profile-link` writes. AGY00 needs
+  no `account_profile.json`; if present it must stay `hydrogen-only` and not widen id, allowed models
+  or swarm, a `default_model` must be the class default, and `temporary_models` (`{}`) and
+  `experimental_models` (`[]`) must be empty;
+* the persisted `settings.json` model is allowed for the class. Temporary and experimental ids are not
+  accepted as a default;
+* no provider paid-API key name (such as `GEMINI_API_KEY`) occurs anywhere in the parsed settings,
+  MCP or account files, and no generic `apiKey` occurs in the settings or account files, or in the MCP
+  file outside the definitions of servers other than `serena` (an unrelated server may have its own).
+  This is a bounded indicator, not proof of subscription routing.
+
+`runtime` is always `UNVERIFIED` (`runtime-smoke-test-not-executed`): the tool has no runtime input.
+Authentication, model availability, subscription routing and account routing are listed in
+`not_covered`; session and keyring isolation live in the entry wrappers. The success line on stdout
+carries `agy: {agy00: {static, runtime}, ...}`, so **exit 0 never means the profiles are operational**.
+
+#### Host policy
+
+A policy supports only `selection: disabled`. An enabled Serena registration in a disabled target is
+`registration-violates-host-policy` (unmanaged Claude ones included). With `codex` disabled, an absent
+or disabled registration is correct, but the Codex config file is still required. Disabling `gemini`
+cannot relax the AGY checks and adds `host-policy-conflicts-mandatory-agy-profiles`.
+
+#### Ownership and report states (schema 3)
+
+Dotfiles owns the canonical sources and the Hub derivation. `safe_installer.py` owns deployment and
+the manifest. The CLIs own runtime files; the AGY runtime `model` is only classified. Whole-file
+targets (engineering policy, Codex `AGENTS.md`, Claude settings template) and the single
+`mcpServers.serena` entry are listed as owned targets; user-owned servers are only counted.
+
+* Input states: `ok`, `missing` (a true "no such file" only), `symlink`, `unsafe-ancestor`,
+  `not-regular`, `hardlinked`, `foreign-owner`, `unreadable`, `oversize`, `changed-during-read`,
+  `malformed`, `unsupported-schema`. A linked per-account MCP config is a failure: the linker
+  isolates it per account.
+* Registration states: `matching`, `divergent` (`command`, `args`, `transport`, `settings`),
+  `unexpected-provider`, `unmanaged`, `disabled`, `absent`, `invalid-entry`, `not-evaluated`.
+  Codex and AGY are each compared with their own template. Dotfiles has no canonical Claude Serena
+  definition, so an enabled Claude registration is `unmanaged`: visible, neither drift nor actionable
+  by itself. Duplicates and conflicts across the two Claude files, and invalid entries, still are.
+* Each profile lists at most 32 redacted candidate records; `omitted_candidates` counts the rest.
+  Registration state, scope findings and actionable findings are computed over all entries, so a
+  finding can come from an entry that has no listed record.
+* Scope findings: `duplicate-capability`, `conflicting-providers`.
+* Owned-target states: `matching`, `installed-target-drift`, `canonical-source-drift`,
+  `manifest-entry-missing`, `manifest-source-mismatch`, `manifest-owner-mismatch`,
+  `manifest-hash-missing`, `manifest-entry-invalid`, `target-<input state>`, `not-evaluated`.
+* Manifests: versions 1 and 2, as `safe_installer.py` wrote them; any other is
+  `manifest-unsupported-schema`. A row with `ownership` is `"ownership": "declared"` (a wrong value is
+  `manifest-owner-mismatch`). A row without it (written before ownership was recorded) is never
+  assigned an owner: it is `"unresolved"` with the finding `ownership-unresolved`, and its content
+  state is reported separately. A version 1 manifest has no Serena entry row, so that target is
+  `manifest-entry-missing`.
+* Actionable: any owned state other than `matching`; unresolved ownership; a manifest that is not
+  `ok`; any input state other than `ok` or `missing`; a missing required profile (Codex, AGY00,
+  AGY01, AGY02); a required profile not `matching`; `divergent`, `unexpected-provider` or
+  `invalid-entry` anywhere; any AGY static failure, host-policy finding or scope finding. Claude
+  `missing`/`absent` is not actionable.
+* `.claude.json` project-level servers are excluded and only counted. A renamed wrapper that never
+  mentions `serena` cannot be recognized. `intended_delivery` is canonical intent, not observation.
+
+Installed whole files are hashed unmodified; `{{HOME}}` is rendered only into the canonical side,
+using `--deploy-home` (default: the observed home). A copy of a deployed home needs the original root.
+As in `safe_installer.py`, a literal `"disabled": false` in the Serena entry equals omitting it. No
+other difference is neutral.
+
+#### Publication versus consumption integrity
+
+*Publication:* the expected inventory comes only from bytes in memory. Under the stage lock the
+scratch tree is written, checked and published with atomic no-replace. After the rename and its
+fsync, in this order: revalidate all inputs and the stage authorization; require the stage path to
+still be the pinned directory; require the final name to be the directory that was published; run the
+strict tree verification; report success. The verification is the last check, and only the success
+output follows it. A failure after the rename (including SIGTERM, SIGHUP or SIGINT) renames whatever
+is at the final name to `.agent-sync.rejected.<random>` and exits 1. An existing candidate is first
+verified (a divergent one is refused at once), then goes through the same ordered checks, ending with
+a second verification; a failure there never modifies or moves it. This order narrows the window for a
+change during the checks; it does not close it.
+
+*Consumption:* take `candidate_digest` from the output of the original run, never from the stage.
+Canonical inputs alone cannot reproduce it, because `report.json` also depends on the observed
+inputs: a rerun gives the same digest only with the same canonical **and** observed inputs (and the
+same flags). Read through `load_verified_candidate(stage_parent, digest)`, which checks the stage
+binding and final name, verifies the tree last and returns the bytes it verified. Do not reopen
+staged files. `--verify-digest` is a point-in-time check that protects no later read.
+
+Keep the digest outside the stage: nothing stored beside the artifacts is trusted.
+
+**Residual same-UID risk (not accepted here; it needs a named human owner).** Interference by a
+process of the same user after verification is outside the protection boundary. A process running as
+the same user can alter the stage or inputs at any instant after a check, including while a tree walk
+is still reading other files, and can interfere with the reconciler itself (ptrace, replacing its
+code, forging its output). So exit 0 or 2 describes the moment of the last check, not later. Excluding
+this needs a separate UID, a read-only or immutable mount, or a sandbox the other process cannot
+enter.
+
+#### Limits, deployment and rollback
+
+Staging only: nothing here is installed or promoted. Deployment and rollback stay with
+`safe_installer.py` and `guarded_rollback.py`. To discard a preview, confirm its location and
+contents and remove that stage yourself; the tool deletes only its own unpublished scratch. SIGKILL
+or power loss can leave private `.agent-sync.*` scratch, and failures can leave
+`.agent-sync.rejected.*` trees; inspect them, the tool does not guess what is safe to delete.
+
+Known upstream limitations, all outside the executed paths: `agent-sync sync --dry-run` is excluded
+because it was reproduced mutating Hermes configuration, and upstream Hub initialization and cache
+creation were reproduced failing on setgid directories. Neither module is vendored.
+
 ### 3.1 Dry-Run Preview (Default)
 The installer executes in **read-only dry-run mode** by default:
 ```bash
@@ -110,7 +330,7 @@ To deploy configurations to `$HOME`:
 ### 3.3 AGY-Scoped Installation & Ownership Model
 To deploy only the AGY Hydrogen-only environment and its explicitly identified shared dependencies without touching or failing on unrelated Claude Code or Codex artifacts:
 ```bash
-./agents/install_agents.sh --scope agy          # Dry-run preview (21 managed targets)
+./agents/install_agents.sh --scope agy          # Dry-run preview (36 managed targets)
 ./agents/install_agents.sh --scope agy --apply  # Apply AGY + shared dependencies
 ```
 
@@ -125,6 +345,19 @@ To test the installer in a disposable temporary directory:
 ./agents/install_agents.sh --target-dir /tmp/test-sandbox --apply
 ```
 
+### Not deployed by the installer
+
+The installer only places rendered `*.template` copies; it never writes `~/.claude/settings.json`,
+`~/.codex/config.toml` or `~/.claude.json`.
+
+Apply by hand: the Claude user-scope Serena MCP:
+`claude mcp add --scope user serena -- serena start-mcp-server --context=claude-code --project-from-cwd --enable-web-dashboard false`
+
+Excluded, nothing to apply: the local-directory marketplace `claude-code-playground-mods` and its
+plugin `blast-radius`. The plugin is disabled in the installed configuration (`enabled: false` since
+2026-11-28 00:02) and the marketplace is a path on one machine. Do not add or enable either from this
+repository. The exclusion awaits owner approval.
+
 ---
 
 ## 4. Verification & Testing
@@ -138,7 +371,7 @@ python3 agents/tests/test_agy_rollback.py
 ```
 This verifies:
 1. Dry-run safety (zero file writes).
-2. Complete artifact deployment (37 global artifacts in `--scope global`; 21 AGY + shared targets in `--scope agy`).
+2. Complete artifact deployment (54 global artifacts in `--scope global`; 36 AGY + shared targets in `--scope agy`).
 3. Correct executable permissions (`755` on scripts/hooks, `600` on AGY `settings.json`).
 4. Template rendering (no residual `{{HOME}}` placeholders).
 5. Idempotent re-runs (zero clobbering, runtime settings and unrelated MCP servers preserved).

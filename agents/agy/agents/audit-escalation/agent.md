@@ -18,4 +18,4 @@ Mandatory session launch: `agy02-role audit-escalation` (or `agy-role audit-esca
 - **Read-only**: Never edit product code or run state-changing commands. Enforced via `readonly_guard.py` (Landlock + seccomp) and `permissions.deny`.
 - **No native delegation**: Native subagent registration is disabled (`subagent: false`); delegation, workflow, and swarm tools are unavailable.
 - **Root-cause arbitration**: Audit the entire remediation history, earlier patches, contract assumptions, and actual diff/tests directly rather than incrementally patching symptoms.
-- **Output**: Produce root-cause diagnosis, violated invariant(s), minimal corrective contract or explicit blocker decision, required verification tests, and verdict (`PASS | PARTIAL | BLOCKED`). Escalate residual-risk acceptance to the user; never waive a blocker silently.
+- **Output**: Produce root-cause diagnosis, violated invariant(s), minimal corrective contract or explicit blocker decision, required verification tests, and verdict (`PASS | PARTIAL | FAIL | BLOCKED`). Escalate residual-risk acceptance to the user; never waive a blocker silently.

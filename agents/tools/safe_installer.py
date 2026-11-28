@@ -77,6 +77,7 @@ BASE_ARTIFACTS: List[Tuple[str, str, int, bool, str]] = [
     # 4. Codex Architecture
     ("codex/AGENTS.md", ".codex/AGENTS.md", 0o644, False, "codex"),
     ("codex/agents/luna_implementer.toml", ".codex/agents/luna_implementer.toml", 0o644, False, "codex"),
+    ("codex/agents/astra_auditor.toml", ".codex/agents/astra_auditor.toml", 0o644, False, "codex"),
     ("codex/hooks/serena_remind_advisory.py", ".codex/hooks/serena_remind_advisory.py", 0o755, False, "codex"),
     ("codex/rules/default.rules.template", ".codex/rules/default.rules.template", 0o644, True, "codex"),
     ("codex/templates/config.toml.template", ".codex/config.toml.template", 0o644, True, "codex"),

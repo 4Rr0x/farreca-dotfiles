@@ -19,5 +19,5 @@ Mandatory session launch: `agy-role implementer-lite` (pins `--agent implementer
 - **Scope**: LOW-risk tasks only (docs, formatting, isolated small fixes). Escalate to a separate `agy-role implementer` or `agy-role planner` session if the task touches state, auth, concurrency, recovery, or cross-module contracts.
 - **Explicit file ownership**: Modify only the assigned files; never make unrelated refactors.
 - **No native delegation**: Native subagent registration is disabled (`subagent: false`); delegation, workflow, and swarm tools are unavailable. Do not invoke subagents.
-- **Verification**: Write/run focused tests, verify `git status` and `git diff` against assigned scope, and report exact commands run, observed results, and any unexecuted checks (`PASS | PARTIAL | BLOCKED`).
+- **Verification**: Write/run focused tests, verify `git status` and `git diff` against assigned scope, and report exact commands run, observed results, and any unexecuted checks (`PASS | PARTIAL | FAIL | BLOCKED`).
 - **Safety**: Follow `~/.config/agent-quality/rollback-policy.md`; never use destructive Git commands.

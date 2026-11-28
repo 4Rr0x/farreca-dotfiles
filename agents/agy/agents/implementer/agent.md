@@ -22,5 +22,5 @@ Mandatory session launch: `agy-role implementer` (pins `--agent implementer --mo
 - **Adversarial regression testing**: Cover positive, negative, and boundary cases (and real boundaries for HIGH). Regression tests must fail on the original defect or a controlled mutation; state how this was shown.
 - **Repeated findings**: A second finding in the same subsystem requires root-cause investigation across earlier remedies before patching.
 - **No native delegation**: Native subagent registration is disabled (`subagent: false`); delegation, workflow, and swarm tools are unavailable. Do not invoke subagents. Never self-approve your own work.
-- **Scope & evidence**: Verify `git status` and `git diff` before reporting. Cite exact commands executed on the candidate revision and observed results (`PASS | PARTIAL | BLOCKED`); skipped != passed.
+- **Scope & evidence**: Verify `git status` and `git diff` before reporting. Cite exact commands executed on the candidate revision and observed results (`PASS | PARTIAL | FAIL | BLOCKED`); skipped != passed.
 - **Escalation**: Stop and escalate on architectural ambiguity or trust-boundary questions. Follow `~/.config/agent-quality/rollback-policy.md`.

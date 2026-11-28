@@ -107,7 +107,7 @@ Before assigning any write-enabled worker:
 
 ## 5. Worker Brief Template & Structured Handoffs
 
-Every `swarm{action:"add"}` brief is public and is the worker's complete starting context. Include:
+Every `swarm{action:"add"}` brief is public and is the worker's complete starting context. Core brief and report fields, including observed / reported / not-run evidence labels, follow engineering policy §12. Include these Swarm specifics:
 - **Role & pinned model**: explicit role name, requested model ID, and read-only vs write scope.
 - **Owned files & forbidden paths**: exact disjoint paths.
 - **Contract & dependencies**: invariants, interface signatures, upstream board `#seq` references.
@@ -131,9 +131,9 @@ Every `swarm{action:"add"}` brief is public and is the worker's complete startin
    - Kill finished task workers only after their work is landed and verified; report final roster (task workers vs monitor), requested vs actual models, any quota/substitution events, and verification evidence.
 4. **Formal Independent Audit Boundary (R3 / R4)**:
    - Internal Swarm verification **never** satisfies a formal independent audit gate.
-   - Stop at the audit boundary and output a clean handoff packet for a **separate fresh session**:
-     - Exact frozen revision SHA & `git status`
-     - Behavioral/safety contract, scope, and acceptance criteria (**without** implementation reasoning)
-     - Executed verification commands and outputs
+   - Stop at the audit boundary and output a clean handoff packet for a **separate fresh session** with every field of engineering policy §12 (independent audit request):
+     - Baseline and exact frozen revision SHA & `git status`
+     - Requirements with their sources, behavioral/safety contract, scope, and acceptance criteria (**without** implementation reasoning)
+     - Executed verification commands and outputs, checks not run, and known risks
      - Explicit launch command for the user: `agy02-role auditor` (Carbon High) or optional temporary `agy02-role auditor-argon` (Argon High, retiring 2026-11-30).
    - Do **not** auto-launch the formal independent auditor inside the implementation/Swarm session.

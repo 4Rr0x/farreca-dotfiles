@@ -1,0 +1,129 @@
+{
+  "schema_version": 1,
+  "outputs": {
+    "manifest": "version: 1\nname: farreca-dotfiles-derived\nskills:\n  - solution_to_skill\ntargets:\n  claude:\n    exclude:\n      - contract-review\n  agents:\n    exclude: []\n"
+  },
+  "sources": [
+    {
+      "id": "engineering-policy",
+      "path": "policies/engineering-policy.md",
+      "kind": "whole-file"
+    },
+    {
+      "id": "solution-to-skill",
+      "path": "skills/solution_to_skill/SKILL.md",
+      "kind": "global-manual-skill"
+    },
+    {
+      "id": "codex-instructions",
+      "path": "codex/AGENTS.md",
+      "kind": "whole-file"
+    },
+    {
+      "id": "claude-settings",
+      "path": "claude/templates/settings.json.template",
+      "kind": "whole-file"
+    },
+    {
+      "id": "serena-mcp",
+      "path": "agy/templates/mcp_config.json.template",
+      "kind": "entry",
+      "entry": "mcpServers.serena"
+    },
+    {
+      "id": "codex-serena",
+      "path": "codex/templates/config.toml.template",
+      "kind": "entry",
+      "entry": "mcp_servers.serena"
+    }
+  ],
+  "observed": [
+    {
+      "id": "global-engineering-policy",
+      "path": ".config/agent-quality/engineering-policy.md",
+      "manifest_target": ".config/agent-quality/engineering-policy.md",
+      "source": "policies/engineering-policy.md",
+      "owner": "dotfiles"
+    },
+    {
+      "id": "codex-instructions",
+      "path": ".codex/AGENTS.md",
+      "manifest_target": ".codex/AGENTS.md",
+      "source": "codex/AGENTS.md",
+      "owner": "dotfiles"
+    },
+    {
+      "id": "claude-settings-template",
+      "path": ".claude/settings.json.template",
+      "manifest_target": ".claude/settings.json.template",
+      "source": "claude/templates/settings.json.template",
+      "owner": "dotfiles"
+    },
+    {
+      "id": "gemini-serena-entry",
+      "path": ".gemini/config/mcp_config.json",
+      "manifest_target": ".gemini/config/mcp_config.json",
+      "source": "agy/templates/mcp_config.json.template",
+      "entry": "mcpServers.serena",
+      "owner": "dotfiles-entry"
+    },
+    {
+      "id": "agy01-mcp",
+      "path": ".local/share/agy01-profile/home/.gemini/config/mcp_config.json",
+      "owner": "profile"
+    }
+  ],
+  "profiles": [
+    {
+      "id": "codex",
+      "path": ".codex/config.toml",
+      "kind": "codex",
+      "scope": "codex-global"
+    },
+    {
+      "id": "claude",
+      "path": ".claude/settings.json",
+      "kind": "claude",
+      "scope": "claude-global"
+    },
+    {
+      "id": "agy00",
+      "path": ".gemini/config/mcp_config.json",
+      "kind": "agy"
+    },
+    {
+      "id": "agy01",
+      "path": ".local/share/agy01-profile/home/.gemini/config/mcp_config.json",
+      "kind": "agy"
+    },
+    {
+      "id": "agy02",
+      "path": ".local/share/agy02-profile/home/.gemini/config/mcp_config.json",
+      "kind": "agy"
+    },
+    {
+      "id": "claude-mcp",
+      "path": ".claude.json",
+      "kind": "claude-mcp",
+      "scope": "claude-global"
+    },
+    {
+      "id": "agy00-runtime",
+      "path": ".gemini/antigravity-cli/settings.json",
+      "kind": "agy-settings",
+      "scope": "agy00"
+    },
+    {
+      "id": "agy01-runtime",
+      "path": ".local/share/agy01-profile/home/.gemini/antigravity-cli/settings.json",
+      "kind": "agy-settings",
+      "scope": "agy01"
+    },
+    {
+      "id": "agy02-runtime",
+      "path": ".local/share/agy02-profile/home/.gemini/antigravity-cli/settings.json",
+      "kind": "agy-settings",
+      "scope": "agy02"
+    }
+  ]
+}

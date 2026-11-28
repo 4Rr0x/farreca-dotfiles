@@ -1,5 +1,54 @@
 {
   "skillListingMaxDescChars": 200,
+  "skillListingBudgetFraction": 0.005,
+  "env": {
+    "ECC_DISABLED_HOOKS": "post:bash:command-log-cost",
+    "DO_NOT_TRACK": "1",
+    "CLAUDE_CODE_ENABLE_FUNCTION_HOOKS": "1"
+  },
+  "attribution": {
+    "commit": "",
+    "pr": ""
+  },
+  "includeCoAuthoredBy": false,
+  "permissions": {
+    "allow": [
+      "mcp__serena__find_symbol",
+      "mcp__serena__get_symbols_overview",
+      "mcp__serena__find_referencing_symbols",
+      "mcp__serena__find_implementations",
+      "mcp__serena__find_declaration",
+      "mcp__serena__get_diagnostics_for_file",
+      "mcp__serena__list_memories",
+      "mcp__serena__read_memory",
+      "mcp__serena__initial_instructions",
+      "mcp__serena__check_onboarding_performed"
+    ],
+    "deny": [
+      "mcp__serena__rename_symbol",
+      "mcp__serena__replace_in_files",
+      "mcp__serena__safe_delete_symbol",
+      "mcp__serena__serena_repl",
+      "mcp__serena__execute_shell_command",
+      "mcp__serena__delete_memory",
+      "mcp__serena__rename_memory"
+    ],
+    "ask": [
+      "Agent(auditor)",
+      "Agent(ecc:architect)",
+      "Agent(ecc:planner)",
+      "Agent(ecc:spec-miner)",
+      "Agent(ecc:healthcare-reviewer)",
+      "Bash(codex exec:*)",
+      "Bash(codex review:*)",
+      "Bash(codex --ask-for-approval:*)",
+      "Bash(codex * exec *)",
+      "Bash(claude -p:*)",
+      "Bash(claude --print:*)",
+      "Bash(claude --model:*)",
+      "Bash(node *astra-review.js*)"
+    ]
+  },
   "model": "sonnet",
   "advisorModel": "opus",
   "theme": "dark",
@@ -125,7 +174,10 @@
   },
   "enabledPlugins": {
     "ponytail@ponytail": true,
-    "ecc@ecc": true
+    "ecc@ecc": true,
+    "savvy-progress@claude-kit": true,
+    "cc-plugin-you-should-know@builtin": true,
+    "terminal-browser@terminal-browser": true
   },
   "extraKnownMarketplaces": {
     "ponytail": {
@@ -138,6 +190,18 @@
       "source": {
         "source": "github",
         "repo": "affaan-m/everything-claude-code"
+      }
+    },
+    "claude-kit": {
+      "source": {
+        "source": "github",
+        "repo": "JohnnyVizz/claude-kit"
+      }
+    },
+    "terminal-browser": {
+      "source": {
+        "source": "github",
+        "repo": "zenbu-labs/terminal-browser"
       }
     }
   },
@@ -157,7 +221,7 @@
   },
   "modelSettings": {
     "claude-sonnet-5-5": {
-      "effortLevel": "medium"
+      "effortLevel": "high"
     }
   },
   "autoMode": {

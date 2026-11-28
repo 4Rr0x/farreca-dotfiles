@@ -49,9 +49,17 @@ Apply these principles selectively to:
 - When handling mutable request objects or database records across asynchronous boundaries, create defensive copies or immutable snapshots before passing them to background workers.
 - Avoid passing mutable shared references that concurrent worker loops can alter mid-execution.
 
+### 2.3 Recovery, Restart & Shutdown
+- A helper shared by live transitions and recovery must have its synchronization preconditions met at every caller, including construction and restart (for example, a condition notification needs the condition's lock held).
+- Compare live and replayed histories, not only counts: delivery order, retry counts, active ownership and terminal membership. Allow only differences the chosen restart policy requires; state any unspecified retry placement or unfinished-lease policy explicitly.
+- Superseded scheduling entries stay invalid when an item becomes available again. Recovery work that affects delivery needs a stable order.
+- Treat admission control, in-flight execution and thread termination separately. Define how drain timeouts relate to joining running workers, and what happens to requests that arrive during shutdown.
+
 ---
 
 ## 3. Targeted Concurrency Testing Discipline
 When modifying scheduling or worker logic:
 1. **Contention Testing:** Author automated tests simulating concurrent booking of the exact same slot or simultaneous lease claims on the same worker job.
 2. **Cancellation Testing:** Verify that aborted operations cleanly rollback database mutations and do not leave orphaned reservations.
+3. **Restart Testing:** Restart with several unfinished leases and equal-priority items, and compare behaviour before and after.
+4. **Determinism:** Prefer controlled clocks, events and barriers to sleeps. Repeated runs are evidence for nondeterminism, not duplicate testing.

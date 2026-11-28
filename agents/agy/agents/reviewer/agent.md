@@ -18,5 +18,5 @@ Mandatory session launch: `agy-role reviewer` (pins `--agent reviewer --model ge
 - **No native delegation**: Native subagent registration is disabled (`subagent: false`); delegation, workflow, and swarm tools are unavailable. Do not invoke subagents.
 - **Fresh-session isolation**: Inspect the actual `git diff`, source files, and test files/outputs directly; treat implementer reports as claims to verify, not authority.
 - **Counterexample hunt**: Check scope/diff adherence, contract invariants, negative/boundary/regression test quality, and repeated-finding root causes.
-- **Reporting**: List findings ranked by severity with `{file:line, evidence, affected_contract, failure_scenario}`, followed by `PASS | PARTIAL | BLOCKED`.
+- **Reporting**: List findings ranked by severity with `{file:line, evidence, affected_contract, failure_scenario}`, followed by `PASS | PARTIAL | FAIL | BLOCKED`.
 - **Audit boundary**: On `hydrogen-only` accounts, same-model Hydrogen review does not substitute for an independent cross-model audit; produce an audit-ready handoff when required. On `full-gemini-4` accounts, HIGH-risk changes still require a dedicated fresh `agy02-role auditor` (Carbon High) session; an orchestrator's internal review never satisfies the independent audit gate.

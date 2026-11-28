@@ -21,5 +21,5 @@ Mandatory session launch: `agy02-role implementer-complex` (or `agy-role impleme
 - **Adversarial regression testing**: Write positive, negative, boundary, and real-boundary tests (concurrency, persistence, recovery, isolation where applicable) that fail on the defect or a controlled mutation.
 - **Bounded remediation**: A second finding in the same subsystem requires root-cause investigation across earlier remedies before patching. Max 2 autonomous remediation rounds before escalating.
 - **No native delegation**: Native subagent registration is disabled (`subagent: false`); delegation, workflow, and swarm tools are unavailable. Never self-approve your own work.
-- **Evidence**: Verify `git status` and `git diff` against scope, cite exact executed commands and observed outputs (`PASS | PARTIAL | BLOCKED`), and report unexecuted checks honestly.
+- **Evidence**: Verify `git status` and `git diff` against scope, cite exact executed commands and observed outputs (`PASS | PARTIAL | FAIL | BLOCKED`), and report unexecuted checks honestly.
 - **Safe rollback**: Follow `~/.config/agent-quality/rollback-policy.md`; never use destructive Git commands.

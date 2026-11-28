@@ -8,7 +8,7 @@ Two AGY account configuration classes are supported with isolated authentication
 
 | Account Class | Profiles | Default Model | Capabilities |
 |---|---|---|---|
-| `hydrogen-only` | `agy00` (`/home/arrox`), `agy01` | `Gemini 4 Hydrogen (High)` | Hydrogen-only (`researcher`, `implementer-lite`, `implementer`, `planner`, `reviewer`). Fails closed on Neon/Carbon/Argon roles; never silently substitutes models. |
+| `hydrogen-only` | `agy00` (`/home/arrox`), `agy01` | `Gemini 4 Hydrogen (High)` | Hydrogen-only (`researcher`, `implementer-lite`, `implementer`, `planner`, `reviewer`). Fails closed on Neon/Carbon/Argon roles. |
 | `full-gemini-4` | `agy02` (`~/.local/share/agy02-profile/home`) | `Gemini 4 Neon (High)` | Full Gemini 4 risk-adaptive routing + native `/swarm` multi-model orchestration. No paid external API fallback. |
 
 - **No silent model substitution**: If a requested model or role is unavailable to the active account class or retired, fail closed. Never silently substitute an unavailable model or fall back to paid APIs.
@@ -34,8 +34,8 @@ Two AGY account configuration classes are supported with isolated authentication
 | `tester` | `gemini-4-hydrogen-medium` | `medium` | Focused negative/boundary/regression test authoring & verification |
 | `swarm-verifier` | `gemini-4-carbon-high` | `high` | Read-only **internal** Swarm diff/test verification (NOT a formal audit) |
 | `auditor` | `gemini-4-carbon-high` | `high` | **Formal separate-session** read-only independent audit (`PASS \| PARTIAL \| FAIL`) |
-| `auditor-argon` *(optional/temp)* | `gemini-4-argon-high` | `high` | Temporary alternative auditor (retires **2026-11-30**; fails closed if unavailable) |
-| `architect-argon` *(optional/temp)* | `gemini-4-argon-high` | `high` | Temporary alternative architect (retires **2026-11-30**; fails closed if unavailable) |
+| `auditor-argon` *(optional/temp)* | `gemini-4-argon-high` | `high` | Temporary alternative auditor |
+| `architect-argon` *(optional/temp)* | `gemini-4-argon-high` | `high` | Temporary alternative architect |
 | `reviewer` / `planner` *(compat)* | Carbon High / Neon High | `high` | Backward-compatible cross-model review & planning aliases |
 
 Optional native Orchestrator modes (`agy02` only): `agy02-orchestrator-neon` (`gemini-pro-orchestrator-neon`) and `agy02-orchestrator-carbon` (`gemini-pro-orchestrator`).
@@ -53,6 +53,8 @@ Swarm is **not** the default for every task. Classify risk before execution:
 - **R3 — High Risk**: Explicit multi-model delegation, internal Carbon verification (`swarm-verifier`), and a **separate-session independent audit handoff** (`agy02-role auditor`).
 - **R4 — Critical**: Carbon architecture review (`architect`), Neon orchestration (`orchestrator` / `/swarm`), isolated implementation lanes, and a **separate formal Carbon audit** on a frozen revision.
 
+R labels choose the AGY execution mode. The engineering policy tier (LOW/MEDIUM/HIGH) sets verification obligations; apply both sets of obligations; neither removes the other's. Delegation, stopping and handoffs: engineering policy §11-12; contract review: §13.
+
 **Smallest viable worker pool**:
 - Standard Swarm: **2 task workers + 1 Carbon verifier**.
 - Complex Swarm: **3–4 task workers + 1 Carbon verifier**.
@@ -67,7 +69,7 @@ Swarm is **not** the default for every task. Classify risk before execution:
 ## 5. Other Native AGY Modes (On-Demand Only)
 
 Do **not** auto-enable Boost, Teamwork, or Dynamic Workflows globally; invoke explicitly when warranted:
-- **Traditional subagents (`invoke_subagent`)**: Inexpensive focused read-only/single-task delegation (generic tier only; no exact Gemini 4 model pinning).
+- **Traditional subagents (`invoke_subagent`)**: Inexpensive focused read-only/single-task delegation.
 - **Swarm (`/swarm`)**: Parallel multi-model collaboration with explicit per-worker model pinning on R2–R4 parallelizable tasks.
 - **Boost (`/boost`)**: Difficult, tightly coupled reasoning problems (hard bugs, subtle concurrency/algorithms) that do not split cleanly into parallel lanes.
 - **Teamwork (`/teamwork`)**: Large, multi-milestone projects needing sustained autonomous team coordination.
@@ -77,4 +79,4 @@ Do **not** auto-enable Boost, Teamwork, or Dynamic Workflows globally; invoke ex
 ## 6. Passive Telemetry & Safe Rollback
 
 - **Harness²**: Strictly passive, telemetry-only infrastructure (never in execution/orchestration paths); distinguishes measured vs inferred metrics.
-- **Safe rollback**: Follow `rollback-policy.md`; never use destructive Git commands (`git reset --hard`, `git clean -fd`, destructive checkout/restore).
+- **Safe rollback**: Never run `git reset --hard`, `git clean -fd` or a destructive checkout/restore (including `git restore .`), or blindly overwrite configurations, as routine recovery. Preserve unrelated user work; stop and ask when uncertain. Before any rollback or restore, read and follow `~/.config/agent-quality/rollback-policy.md` (authoritative procedure).
