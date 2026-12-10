@@ -338,6 +338,43 @@ def load_and_merge_settings(caller_raw: str | None) -> str:
     return json.dumps(data, separators=(",", ":"))
 
 
+WINDOWS_CLIPBOARD_DIRS = (
+    "/mnt/c/Windows/System32",
+    "/mnt/c/Windows/System32/WindowsPowerShell/v1.0",
+)
+
+
+def ensure_clipboard_env() -> None:
+    """Idempotently ensure Workbench clipboard utilities and X11 DISPLAY are exposed to AGY."""
+    raw_path = os.environ.get("PATH", "")
+    parts = [p for p in raw_path.split(":") if p]
+    changed = False
+    for wdir in WINDOWS_CLIPBOARD_DIRS:
+        if os.path.isdir(wdir) and wdir not in parts:
+            parts.append(wdir)
+            changed = True
+    if changed:
+        os.environ["PATH"] = ":".join(parts)
+
+    if not os.environ.get("DISPLAY"):
+        x0 = "/tmp/.X11-unix/X0"
+        try:
+            if stat.S_ISSOCK(os.stat(x0).st_mode):
+                os.environ["DISPLAY"] = ":0"
+                return
+        except OSError:
+            pass
+        try:
+            for entry in sorted(os.listdir("/tmp/.X11-unix")):
+                if entry.startswith("X") and entry[1:].isdigit():
+                    cand = os.path.join("/tmp/.X11-unix", entry)
+                    if stat.S_ISSOCK(os.stat(cand).st_mode):
+                        os.environ["DISPLAY"] = f":{entry[1:]}"
+                        return
+        except OSError:
+            pass
+
+
 def main() -> None:
     if len(sys.argv) >= 2 and sys.argv[1] in ("-h", "--h", "-help", "--help"):
         usage(sys.stdout)
@@ -347,6 +384,7 @@ def main() -> None:
     req_role, model, effort, caller_settings_raw, forwarded = parse_args(sys.argv, allowed_models)
     merged_settings = load_and_merge_settings(caller_settings_raw)
 
+    ensure_clipboard_env()
     agy_cmd = os.environ.get("AGY_BIN") or "agy"
     # Never inherit an ambient single-role AGY_ROLE into coordinator or Swarm workers.
     os.environ.pop("AGY_ROLE", None)
