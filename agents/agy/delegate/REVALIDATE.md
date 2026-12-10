@@ -49,8 +49,9 @@ Confirm each of:
 ## 3. Update pins (only on a full pass)
 1. In tracked `agents/agy/delegate/agy-delegate` set `AGY_PIN["sha256"]` and `["version"]` to the validated values.
    If an agent file changed, update its `AGENT_PINS` sha256 (`sha256sum agents/agy/delegate/agents/<name>/agent.md`).
-2. Re-run the offline suites: `agents/tests/test_agy_delegate_{tracked,offline,live_runner,containment}.py`,
-   `test_agy_multimodel.py`, `test_agy_installer_b3.py`, `test_install_agents.sh`.
+2. Run `agents/tests/run-offline.sh` (needs bubblewrap); every suite must pass. It runs them all with no network and
+   with stubs over the agent CLIs. Do not run the suite files directly: some would start the real `agy`. It does not
+   replace the live checks of section 2, which stay separate.
 3. Independent diff review of the pin change, then install with `safe_installer.py` (dry run first).
 4. Run `--self-check` on the installed kit.
 
