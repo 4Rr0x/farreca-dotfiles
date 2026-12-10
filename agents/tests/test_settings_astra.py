@@ -127,7 +127,8 @@ class ClaudeSettingsTemplate(unittest.TestCase):
                                                      "claude-opus-5-5": {"effortLevel": "high"}})
         self.assertEqual(settings["env"], {
             "DO_NOT_TRACK": "1", "DISABLE_ERROR_REPORTING": "1", "CLAUDE_CODE_ENABLE_EXPERIMENTAL_ADVISOR_TOOL": "1",
-            "GEMINI_API_KEY": "", "ENABLE_CLAUDEAI_MCP_SERVERS": "false", "CLAUDE_CODE_ENABLE_FUNCTION_HOOKS": "1"})
+            "GEMINI_API_KEY": "", "ENABLE_CLAUDEAI_MCP_SERVERS": "false", "CLAUDE_CODE_ENABLE_FUNCTION_HOOKS": "1",
+            "GRAPHIFY_BACKEND": "none"})
         self.assertEqual(settings["forceLoginMethod"], "claudeai")
         self.assertEqual(settings["model"], "sonnet")
         self.assertEqual(settings["advisorModel"], "opus")

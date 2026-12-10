@@ -1,0 +1,581 @@
+--- a/.claude/skills/graphify/SKILL.md
++++ b/.claude/skills/graphify/SKILL.md
+@@ -49,7 +49,7 @@
+ 
+ **When a graph is worth building:** this applies when you are choosing a tool yourself; if the user invoked `/graphify`, follow that request as asked. AST extraction of code is fast and free, but semantic extraction of docs, papers and images runs the model over every file, which can cost minutes and tens of thousands of tokens.
+ 
+-If a graph already exists, query it. With no graph, one targeted lookup ("where is X defined", "what calls Y" in an ordinary-sized codebase) is faster and free with a plain text search such as `grep` and `Read`: search directly instead of running the steps below, and mention that a graph can be built if the user wants one. Build one when you expect many questions against this corpus, the corpus is large or unfamiliar, the question needs links text search cannot see (doc to code, across documents), or it is structural (communities, bridges, import cycles).
++If a graph already exists, query it. With no graph, one targeted lookup ("where is X defined", "what calls Y" in an ordinary-sized codebase) is faster and free with a plain text search such as `grep` and `Read`: search directly instead of running the steps below. Build one when you expect many questions against this corpus, the corpus is large or unfamiliar, the question needs links text search cannot see (doc to code, across documents), or it is structural (communities, bridges, import cycles).
+ 
+ ## What You Must Do When Invoked
+ 
+@@ -57,7 +57,7 @@
+ 
+ **Fast path — existing graph:** Before doing anything else, check whether `graphify-out/graph.json` exists. The expected location is `graphify-out/graph.json` relative to the **current working directory** (i.e. the project root where you are running commands). If it exists AND the user's request is a natural-language question about the codebase (e.g. "How does X work?", "What calls Y?", "Trace the data flow through Z") and NOT an explicit rebuild command (`--update`, `--cluster-only`, or a bare path/URL that implies fresh extraction): **skip Steps 1–5 entirely and jump straight to `## For /graphify query`.** Run `graphify query "<question>"` immediately. Do not run detect. Do not check corpus size. Do not ask the user to narrow. The graph is already built — use it.
+ 
+-If no path was given, use `.` (current directory). Do not ask the user for a path.
++If no path was given, use `.` (current directory) when it is a project root; do not ask for a path in that case. If the target resolves to `$HOME`, `/`, or a folder that only holds several projects, ask which project to use. Never graph the whole home directory by default. Run graph commands from the intended project's root.
+ 
+ If the path argument starts with `https://github.com/` or `http://github.com/`, treat it as a GitHub URL - run Step 0 before anything else, then continue with the resolved local path.
+ 
+@@ -75,8 +75,8 @@
+ GRAPHIFY_BIN=$(which graphify 2>/dev/null)
+ # 1. uv tool installs — most reliable on modern Mac/Linux
+ if [ -z "$PYTHON" ] && command -v uv >/dev/null 2>&1; then
+-    _UV_PY=$(uv tool run --from graphifyy python -c "import sys; print(sys.executable)" 2>/dev/null)
+-    if [ -n "$_UV_PY" ]; then PYTHON="$_UV_PY"; fi
++    _UV_PY="$(uv tool dir 2>/dev/null)/graphifyy/bin/python"
++    if [ -x "$_UV_PY" ]; then PYTHON="$_UV_PY"; fi
+ fi
+ # 2. Read shebang from graphify binary (pipx and direct pip installs)
+ if [ -z "$PYTHON" ] && [ -n "$GRAPHIFY_BIN" ]; then
+@@ -89,14 +89,8 @@
+ # 3. Fall back to python3
+ if [ -z "$PYTHON" ]; then PYTHON="python3"; fi
+ if ! "$PYTHON" -c "import graphify" 2>/dev/null; then
+-    if command -v uv >/dev/null 2>&1; then
+-        uv tool install --upgrade graphifyy -q 2>&1 | tail -3
+-        _UV_PY=$(uv tool run --from graphifyy python -c "import sys; print(sys.executable)" 2>/dev/null)
+-        if [ -n "$_UV_PY" ]; then PYTHON="$_UV_PY"; fi
+-    else
+-        "$PYTHON" -m pip install graphifyy -q 2>/dev/null \
+-          || "$PYTHON" -m pip install graphifyy -q --break-system-packages 2>&1 | tail -3
+-    fi
++    echo "graphify is not installed for $PYTHON" >&2
++    exit 1
+ fi
+ # Write interpreter path for all subsequent steps (persists across invocations)
+ mkdir -p graphify-out
+@@ -111,9 +105,7 @@
+ GRAPHIFY_ROOT_EOF
+ ```
+ 
+-If the import succeeds, print nothing and move straight to Step 2.
+-
+-**In every subsequent bash block, replace `python3` with `$(cat graphify-out/.graphify_python)` to use the correct interpreter.**
++If the import succeeds, print nothing and move straight to Step 2. If graphify is missing, say so and ask before installing or upgrading anything (`uv tool install graphifyy`, or pip); rerun this block once the user has authorized it and it is installed.
+ 
+ ### Step 2 - Detect files
+ 
+@@ -164,26 +156,19 @@
+ 
+ ### Step 3 - Extract entities and relationships
+ 
+-**Before starting:** note whether `--mode deep` was given. You must pass `DEEP_MODE=true` to every subagent in Step B2 if it was. Track this from the original invocation - do not lose it.
++**Before starting:** note whether `--mode deep` was given. If it was, Step B2 uses `DEEP_MODE=true`, including in every subagent prompt. Track this from the original invocation - do not lose it.
+ 
+ This step has two parts: **structural extraction** (deterministic, free) and **semantic extraction** (LLM, costs tokens).
+ 
+-> **graphify needs no API key. Never ask the user for one, and never block on one.** Code is extracted structurally (AST) with no LLM and no key at all — a code-only corpus (the common `/graphify .` on a repo) skips semantic extraction entirely, so it needs nothing here: go straight to Part A and skip Part B. Semantic extraction (only for docs, papers, and images) uses Gemini **only if** `GEMINI_API_KEY`/`GOOGLE_API_KEY` is already set; otherwise the host agent itself is the LLM. graphify does **not** read `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, or any other provider key. If you catch yourself about to prompt for, wait on, or stop because of a missing API key, that is a misread of this skill — proceed without one.
+-
+-**Before semantic extraction:** check whether `GEMINI_API_KEY` or `GOOGLE_API_KEY` is set. If neither is set, print this one-liner to the user:
+-> Tip: set `GEMINI_API_KEY` or `GOOGLE_API_KEY` to use Gemini for semantic extraction (`pip install 'graphifyy[gemini]'`).
+-
+-Print it once, then continue — do not wait for the user to supply a key. If `GEMINI_API_KEY` or `GOOGLE_API_KEY` IS set, use `graphify.llm.extract_corpus_parallel(files, backend="gemini")` for semantic extraction instead of dispatching subagents. The default Gemini model is `gemini-3-flash-preview`; set `GRAPHIFY_GEMINI_MODEL` or pass `--model` in headless CLI flows to override it.
+-
+-> **No other API keys are read.** When `GEMINI_API_KEY`/`GOOGLE_API_KEY` are unset, semantic extraction falls to the host agent itself — the running session is the LLM. On a host that dispatches subagents (e.g. Claude Code), dispatch them as written in Part B. On a host that runs the CLI directly in a terminal and cannot dispatch subagents, do not stall: a code-only corpus has no semantic work, so write the empty semantic file (Part B "Fast path") and continue to Part C; for a corpus with docs/papers/images, either set a Gemini key or extract those inline yourself, but in no case prompt for `ANTHROPIC_API_KEY` — that prompt is a misread of this skill.
+-
+-**Run Part A (AST) and Part B (semantic) in parallel. Dispatch all semantic subagents AND start AST extraction in the same message. Both can run simultaneously since they operate on different file types. Merge results in Part C as before.**
++> **graphify needs no API key. Never ask for one or block on one.** Code is extracted structurally (AST) with no LLM, so a code-only corpus goes straight to Part A and Part B's fast path. For docs, papers and images, you (or subagents you start) are the LLM.
++>
++> **A key in the environment is not authorization.** Sending project data to an external provider (Gemini or any other backend) or using a paid API credential needs the user's explicit authorization. Do not check for keys or suggest setting one. Only when the user has authorized Gemini, run Step B0, then call `graphify.llm.extract_corpus_parallel([Path(f) for f in uncached], backend="gemini", root=Path(INPUT_PATH))` instead of Steps B1-B2, save the returned dict as `graphify-out/.graphify_chunk_01.json`, and continue with Step B3. The default model is `gemini-3-flash-preview`; override it with `GRAPHIFY_GEMINI_MODEL` or `--model`.
+ 
+-Note: Parallelizing AST + semantic saves 5-15s on large corpora. AST is deterministic and fast; start it while subagents are processing docs/papers.
++Part A (AST) and Part B (semantic) work on different files, so run them in parallel: if you delegate Part B, start AST extraction in the same message. Merge the results in Part C.
+ 
+ #### Part A - Structural extraction for code files
+ 
+-For any code files detected, run AST extraction in parallel with Part B subagents:
++For any code files detected, run AST extraction in parallel with Part B:
+ 
+ ```bash
+ $(cat graphify-out/.graphify_python) -c "
+@@ -211,9 +196,9 @@
+ "
+ ```
+ 
+-#### Part B - Semantic extraction (parallel subagents)
++#### Part B - Semantic extraction (direct or delegated)
+ 
+-**Fast path:** If detection found zero docs, papers, and images (code-only corpus), skip Part B entirely and go straight to Part C. AST handles code - there is nothing for semantic subagents to do. **First write an empty semantic file** so Part C's merge has its input (it reads `.graphify_semantic.json` unconditionally; without this a code-only run hits `FileNotFoundError`):
++**Fast path:** If detection found zero docs, papers, and images (code-only corpus), skip Part B entirely and go straight to Part C. AST handles code - there is nothing to extract semantically. **First write an empty semantic file** so Part C's merge has its input (it reads `.graphify_semantic.json` unconditionally; without this a code-only run hits `FileNotFoundError`):
+ 
+ ```bash
+ $(cat graphify-out/.graphify_python) -c "
+@@ -223,9 +208,9 @@
+ "
+ ```
+ 
+-**MANDATORY: You MUST use the Agent tool here. Reading files yourself one-by-one is forbidden - it is 5-10x slower. If you do not use the Agent tool you are doing this wrong.**
++Extract directly or delegate to subagents, whichever fits the corpus: parallel subagents are much faster for several chunks, and one small chunk is often quicker to read yourself. Either way, Step B3 merges one `graphify-out/.graphify_chunk_NN.json` per chunk.
+ 
+-Before dispatching subagents, print a timing estimate:
++When delegating, first print a timing estimate:
+ - Load `total_words` and file counts from `graphify-out/.graphify_detect.json`
+ - Estimate agents needed: `ceil(uncached_non_code_files / 22)` (chunk size is 20-25 files, capped at ~6000 total lines)
+ - Estimate time: ~45s per agent batch (they run in parallel, so total ≈ 45s × ceil(agents/parallel_limit))
+@@ -233,9 +218,9 @@
+ 
+ **Step B0 - Check extraction cache first**
+ 
+-Before dispatching any subagents, check which files already have cached extraction results:
++Before extracting anything, check which files already have cached extraction results:
+ 
+-SPEC_PATH below is the **absolute** path of the `references/extraction-spec.md` that ships beside this SKILL.md — the same file Step B2 loads and hands to every subagent. It is the extraction prompt, so cache entries are attributed to it: when a graphify upgrade changes the prompt, entries produced by the old one are re-extracted instead of replayed, and unchanged prompts keep their entries (#1939). Substitute the real path in both Step B0 and Step B3 — pass the same one to each, and do not drop the argument.
++SPEC_PATH below is the **absolute** path of the `references/extraction-spec.md` that ships beside this SKILL.md — the same file Step B2 loads. It is the extraction prompt, so cache entries are attributed to it: when a graphify upgrade changes the prompt, entries produced by the old one are re-extracted instead of replayed, and unchanged prompts keep their entries (#1939). Substitute the real path in both Step B0 and Step B3 — pass the same one to each, and do not drop the argument.
+ 
+ ```bash
+ $(cat graphify-out/.graphify_python) -c "
+@@ -267,7 +252,7 @@
+ "
+ ```
+ 
+-Only dispatch subagents for files listed in `graphify-out/.graphify_uncached.txt`. If all files are cached, skip Steps B1 and B2 but still run Step B3's commands: its merge is the only Part B step that writes `graphify-out/.graphify_semantic.json`, and Part C reads that file unconditionally. Do not write an empty `.graphify_semantic.json` instead, because that drops every cached node.
++Only extract the files listed in `graphify-out/.graphify_uncached.txt`. If all files are cached, skip Steps B1 and B2 but still run Step B3's commands: its merge is the only Part B step that writes `graphify-out/.graphify_semantic.json`, and Part C reads that file unconditionally. Do not write an empty `.graphify_semantic.json` instead, because that drops every cached node.
+ 
+ **Step B1 - Split into chunks**
+ 
+@@ -275,45 +260,30 @@
+ 
+ Both bounds matter. The line bound is not only about the 2000-line Read cap: a subagent holding 25 files splits its attention across all of them and skims the dense ones, and a 590-line plan can come back with zero nodes that way. Bounding content as well as file count is what keeps a chunk's coverage honest (#2225).
+ 
+-**Step B2 - Dispatch ALL subagents in a single message**
+-
+-Call the Agent tool multiple times IN THE SAME RESPONSE - one call per chunk. This is the only way they run in parallel. If you make one Agent call, wait, then make another, you are doing it sequentially and defeating the purpose.
+-
+-**IMPORTANT - subagent type:** Always use `subagent_type="general-purpose"`. Do NOT use `Explore` - it is read-only and cannot write chunk files to disk, which silently drops extraction results. General-purpose has Write and Bash access which the subagent needs.
+-
+-Concrete example for 3 chunks:
+-```
+-[Agent tool call 1: files 1-15, subagent_type="general-purpose"]
+-[Agent tool call 2: files 16-30, subagent_type="general-purpose"]
+-[Agent tool call 3: files 31-45, subagent_type="general-purpose"]
+-```
+-All three in one message. Not three separate messages.
+-
+-Each subagent receives this exact prompt (substitute FILE_LIST, CHUNK_NUM, TOTAL_CHUNKS, DEEP_MODE, and CHUNK_PATH).
++**Step B2 - Extract each chunk**
+ 
+-CHUNK_PATH must be an **absolute** path — derive it before dispatching:
++`references/extraction-spec.md` holds the extraction prompt (JSON schema, node-ID rules, confidence rubric, hyperedge and vision rules). Load it only here, only when at least one chunk holds a doc, paper, or image. Each chunk's result goes to CHUNK_PATH, which must be an **absolute** path:
+ ```bash
+ PROJECT_ROOT=$(pwd)  # cwd — where Part C globs graphify-out/ (NOT .graphify_root/scan dir, #1392)
+ # Then for chunk N: CHUNK_PATH="${PROJECT_ROOT}/graphify-out/.graphify_chunk_0N.json"
+ ```
+ 
+-Subagent prompt template:
+-
+-See `references/extraction-spec.md` for the exact subagent prompt (JSON schema, node-ID rules, confidence rubric, frontmatter, hyperedge, and vision rules). Load it only here, only when at least one chunk holds a doc, paper, or image; a pure-code corpus has skipped Part B and never reads it. Pass each subagent that prompt verbatim with FILE_LIST, CHUNK_NUM, TOTAL_CHUNKS, DEEP_MODE, and CHUNK_PATH substituted, and have it write the result to CHUNK_PATH.
++- **Direct:** follow the prompt yourself for each chunk and write the same JSON, including `coverage`, to CHUNK_PATH. Leave the token counts at 0.
++- **Delegated:** make all the Agent calls in one response, one per chunk, so they run in parallel. Use `subagent_type="general-purpose"`: each subagent has to write its chunk file, and `Explore` is read-only, so its results are silently lost. Pass each one the prompt verbatim with FILE_LIST, CHUNK_NUM, TOTAL_CHUNKS, DEEP_MODE, and CHUNK_PATH substituted.
+ 
+ **Step B3 - Collect, cache, and merge**
+ 
+-Wait for all subagents. For each result:
++Once every chunk is done (wait for all subagents if you delegated), check each result:
+ - Check that `graphify-out/.graphify_chunk_NN.json` exists on disk — this is the success signal
+ - If the file exists and contains valid JSON with `nodes` and `edges`, include it and save to cache
+-- If the file is missing, the subagent was likely dispatched as read-only (Explore type) — print a warning: "chunk N missing from disk — subagent may have been read-only. Re-run with general-purpose agent." Do not silently skip.
+-- If a subagent failed or returned invalid JSON, print a warning and skip that chunk - do not abort
++- If the file is missing, print a warning that names the chunk (a read-only subagent such as `Explore` cannot write it). Do not silently skip.
++- If extraction of a chunk failed or produced invalid JSON, print a warning and skip that chunk - do not abort
+ 
+-If more than half the chunks failed or are missing, stop and tell the user to re-run and ensure `subagent_type="general-purpose"` is used.
++If more than half the chunks failed or are missing, stop and tell the user to re-run (with `subagent_type="general-purpose"` if delegating).
+ 
+ **Step B3.5 - Verify each reported file was actually read to its end**
+ 
+-A subagent that only read the first Read call's worth of a long file still writes a well-formed chunk, so "chunk file exists and parses" is not evidence of coverage. Compare each file's self-reported `coverage` against its real length:
++An extractor that only read the first Read call's worth of a long file still writes a well-formed chunk, so "chunk file exists and parses" is not evidence of coverage. Compare each file's self-reported `coverage` against its real length:
+ 
+ ```bash
+ $(cat graphify-out/.graphify_python) -c "
+@@ -350,7 +320,7 @@
+ 
+ Tell the user which files came up short and what was lost (the line counts are printed above). The nodes already extracted for those files are kept - they are still true - but the file is cached as partial and left unstamped in the manifest below, so the next `--update` re-dispatches it and replace-on-re-extract swaps the partial node set for a complete one. This is the same mechanism the library path uses for a truncated LLM response (#933, #1950), so both paths now recover instead of silently keeping a half-read file forever. A file a subagent did not report at all is not counted as partial - there is nothing to compare against - which is why the prompt rule in `references/extraction-spec.md` asks for the count in the first place.
+ 
+-Merge all chunk files into `.graphify_semantic_new.json`. **After each Agent call completes, read the real token counts from the Agent tool result's `usage` field and write them back into the chunk JSON before merging** — the chunk JSON itself always has placeholder zeros. Then run:
++Merge all chunk files into `.graphify_semantic_new.json`. **For delegated chunks, read the real token counts from the Agent tool result's `usage` field and write them back into the chunk JSON before merging** — the chunk JSON itself has placeholder zeros. Directly extracted chunks have no separate count: leave zeros and say in the final report that those tokens were not measured. Then run:
+ ```bash
+ $(cat graphify-out/.graphify_python) -c "
+ import json, glob
+@@ -534,8 +504,6 @@
+ 
+ If this step prints `ERROR: Graph is empty`, stop and tell the user what happened - do not proceed to labeling or visualization.
+ 
+-INPUT_PATH is read from `graphify-out/.graphify_root`; there is no path to substitute.
+-
+ ### Step 4.5 - Graph health check (read-only integrity gate)
+ 
+ A non-destructive diagnostic on the extraction, before labeling. It surfaces edge collapse, dangling/missing endpoints, and self-loops — the silent-corruption modes of incremental updates and AST/LLM id mismatches. Read-only; never aborts.
+@@ -611,8 +579,6 @@
+ ```
+ 
+ Replace `LABELS_DICT` with the actual dict you constructed (e.g. `{0: "Attention Mechanism", 1: "Training Pipeline"}`).
+-INPUT_PATH is read from `graphify-out/.graphify_root`; there is no path to substitute.
+-
+ ### Step 6 - Generate Obsidian vault (opt-in) + HTML
+ 
+ **Generate HTML always** (unless `--no-viz`). **Obsidian vault only if `--obsidian` was explicitly given** — skip it otherwise, it generates one file per node.
+@@ -715,8 +681,6 @@
+ rm -f graphify-out/.needs_update 2>/dev/null || true
+ ```
+ 
+-INPUT_PATH is read from `graphify-out/.graphify_root` (the scan root Steps 4-5 used), so the manifest is relativized to the scan root.
+-
+ Tell the user (omit the obsidian line unless --obsidian was given):
+ ```
+ Graph complete. Outputs in PATH_TO_DIR/graphify-out/
+@@ -727,8 +691,6 @@
+   obsidian/             - Obsidian vault (only if --obsidian was given)
+ ```
+ 
+-If graphify saved you time, consider supporting it: https://github.com/sponsors/safishamsi
+-
+ Replace PATH_TO_DIR with the actual absolute path of the directory that was processed.
+ 
+ If PATH_TO_DIR is inside a git repository, add one line to the report: `graphify-out/` was written into the working tree, so unless the repository already ignores it, it will show in `git status`; the user can add `graphify-out/` to `.gitignore`, or commit only the outputs their team should share (see https://docs.graphify.com/guides/team-workflows).
+@@ -740,14 +702,6 @@
+ 
+ Do NOT paste the full report - just those three sections. Keep it concise.
+ 
+-Then immediately offer to explore. Pick the single most interesting suggested question from the report - the one that crosses the most community boundaries or has the most surprising bridge node - and ask:
+-
+-> "The most interesting question this graph can answer: **[question]**. Want me to trace it?"
+-
+-If the user says yes, run `/graphify query "[question]"` on the graph and walk them through the answer using the graph structure - which nodes connect, which community boundaries get crossed, what the path reveals. Keep going as long as they want to explore. Each answer should end with a natural follow-up ("this connects to X - want to go deeper?") so the session feels like navigation, not a one-shot report.
+-
+-The graph is the map. Your job after the pipeline is to be the guide.
+-
+ ---
+ 
+ ## Interpreter guard for subcommands
+--- a/.claude/skills/graphify/references/update.md
++++ b/.claude/skills/graphify/references/update.md
+@@ -227,7 +227,9 @@
+ Skip Steps 1–3. Re-run clustering on the existing graph:
+ 
+ ```bash
+-graphify cluster-only .
++GRAPHIFY_BACKEND=none graphify cluster-only .
+ ```
+ 
+-`graphify cluster-only .` is **self-contained**: it re-clusters, names communities, and regenerates `GRAPH_REPORT.md`, `graph.json`, and `graph.html` from the existing graph. **Do not re-run Steps 5–9** — they read intermediate files (`.graphify_extract.json`, `.graphify_detect.json`, `.graphify_analysis.json`) that a prior build's cleanup (Step 9) already deleted, so they raise `FileNotFoundError` (#1392). When it finishes, present the refreshed `GRAPH_REPORT.md` summary as usual.
++`GRAPHIFY_BACKEND=none` stops the CLI from picking an LLM backend from API keys in the environment; communities get names from their hub nodes. Pass `--backend` only for a provider the user has authorized.
++
++`graphify cluster-only` is **self-contained**: it re-clusters, names communities, and regenerates `GRAPH_REPORT.md`, `graph.json`, and `graph.html` from the existing graph. **Do not re-run Steps 5–9** — they read intermediate files (`.graphify_extract.json`, `.graphify_detect.json`, `.graphify_analysis.json`) that a prior build's cleanup (Step 9) already deleted, so they raise `FileNotFoundError` (#1392). When it finishes, present the refreshed `GRAPH_REPORT.md` summary as usual.
+--- a/.claude/skills/graphify/references/github-and-merge.md
++++ b/.claude/skills/graphify/references/github-and-merge.md
+@@ -30,10 +30,11 @@
+ The skill pipeline writes all intermediate and final outputs to `graphify-out/` in the current working directory. Running the skill on each subfolder separately will clobber the same output dir. Instead, use the CLI directly for each subfolder — it places `graphify-out/` *inside* the scanned path:
+ 
+ ```bash
+-graphify extract ./core/     # → ./core/graphify-out/graph.json
+-graphify extract ./service/  # → ./service/graphify-out/graph.json
+-graphify extract ./platform/ # → ./platform/graphify-out/graph.json
+-# Add --backend gemini|kimi|openai|deepseek|claude-cli depending on which API key you have set
++GRAPHIFY_BACKEND=none graphify extract ./core/ --code-only      # → ./core/graphify-out/graph.json
++GRAPHIFY_BACKEND=none graphify extract ./service/ --code-only   # → ./service/graphify-out/graph.json
++GRAPHIFY_BACKEND=none graphify extract ./platform/ --code-only  # → ./platform/graphify-out/graph.json
++# Without these two settings the CLI sends docs to whichever provider has an API key in the environment.
++# Use --backend (and drop --code-only) only for a provider the user has authorized.
+ 
+ # Then merge at the project root:
+ graphify merge-graphs \
+--- a/.claude/skills/graphify/references/add-watch.md
++++ b/.claude/skills/graphify/references/add-watch.md
+@@ -27,7 +27,7 @@
+ Replace `URL` with the actual URL, `AUTHOR` with the user's name if provided, `CONTRIBUTOR` likewise. If the command exits with an error, tell the user what went wrong - do not silently continue. After a successful save, automatically run the `--update` pipeline on `./raw` to merge the new file into the existing graph.
+ 
+ Supported URL types (auto-detected):
+-- YouTube / any video URL → audio downloaded via yt-dlp, transcribed to `.txt` on next run (requires `pip install 'graphifyy[video]'`)
++- YouTube / any video URL → audio downloaded via yt-dlp, transcribed to `.txt` on next run (requires the `graphifyy[video]` extra; ask before installing it)
+ - Twitter/X → fetched via oEmbed, saved as `.md` with tweet text and author
+ - arXiv → abstract + metadata saved as `.md`
+ - PDF → downloaded as `.pdf`
+--- a/.codex/skills/graphify/SKILL.md
++++ b/.codex/skills/graphify/SKILL.md
+@@ -49,7 +49,7 @@
+ 
+ **When a graph is worth building:** this applies when you are choosing a tool yourself; if the user invoked `/graphify`, follow that request as asked. AST extraction of code is fast and free, but semantic extraction of docs, papers and images runs the model over every file, which can cost minutes and tens of thousands of tokens.
+ 
+-If a graph already exists, query it. With no graph, one targeted lookup ("where is X defined", "what calls Y" in an ordinary-sized codebase) is faster and free with a plain text search such as `grep` and `Read`: search directly instead of running the steps below, and mention that a graph can be built if the user wants one. Build one when you expect many questions against this corpus, the corpus is large or unfamiliar, the question needs links text search cannot see (doc to code, across documents), or it is structural (communities, bridges, import cycles).
++If a graph already exists, query it. With no graph, one targeted lookup ("where is X defined", "what calls Y" in an ordinary-sized codebase) is faster and free with a plain text search such as `grep` and `Read`: search directly instead of running the steps below. Build one when you expect many questions against this corpus, the corpus is large or unfamiliar, the question needs links text search cannot see (doc to code, across documents), or it is structural (communities, bridges, import cycles).
+ 
+ ## What You Must Do When Invoked
+ 
+@@ -57,7 +57,7 @@
+ 
+ **Fast path — existing graph:** Before doing anything else, check whether `graphify-out/graph.json` exists. The expected location is `graphify-out/graph.json` relative to the **current working directory** (i.e. the project root where you are running commands). If it exists AND the user's request is a natural-language question about the codebase (e.g. "How does X work?", "What calls Y?", "Trace the data flow through Z") and NOT an explicit rebuild command (`--update`, `--cluster-only`, or a bare path/URL that implies fresh extraction): **skip Steps 1–5 entirely and jump straight to `## For /graphify query`.** Run `graphify query "<question>"` immediately. Do not run detect. Do not check corpus size. Do not ask the user to narrow. The graph is already built — use it.
+ 
+-If no path was given, use `.` (current directory). Do not ask the user for a path.
++If no path was given, use `.` (current directory) when it is a project root; do not ask for a path in that case. If the target resolves to `$HOME`, `/`, or a folder that only holds several projects, ask which project to use. Never graph the whole home directory by default. Run graph commands from the intended project's root.
+ 
+ If the path argument starts with `https://github.com/` or `http://github.com/`, treat it as a GitHub URL - run Step 0 before anything else, then continue with the resolved local path.
+ 
+@@ -75,8 +75,8 @@
+ GRAPHIFY_BIN=$(which graphify 2>/dev/null)
+ # 1. uv tool installs — most reliable on modern Mac/Linux
+ if [ -z "$PYTHON" ] && command -v uv >/dev/null 2>&1; then
+-    _UV_PY=$(uv tool run --from graphifyy python -c "import sys; print(sys.executable)" 2>/dev/null)
+-    if [ -n "$_UV_PY" ]; then PYTHON="$_UV_PY"; fi
++    _UV_PY="$(uv tool dir 2>/dev/null)/graphifyy/bin/python"
++    if [ -x "$_UV_PY" ]; then PYTHON="$_UV_PY"; fi
+ fi
+ # 2. Read shebang from graphify binary (pipx and direct pip installs)
+ if [ -z "$PYTHON" ] && [ -n "$GRAPHIFY_BIN" ]; then
+@@ -89,14 +89,8 @@
+ # 3. Fall back to python3
+ if [ -z "$PYTHON" ]; then PYTHON="python3"; fi
+ if ! "$PYTHON" -c "import graphify" 2>/dev/null; then
+-    if command -v uv >/dev/null 2>&1; then
+-        uv tool install --upgrade graphifyy -q 2>&1 | tail -3
+-        _UV_PY=$(uv tool run --from graphifyy python -c "import sys; print(sys.executable)" 2>/dev/null)
+-        if [ -n "$_UV_PY" ]; then PYTHON="$_UV_PY"; fi
+-    else
+-        "$PYTHON" -m pip install graphifyy -q 2>/dev/null \
+-          || "$PYTHON" -m pip install graphifyy -q --break-system-packages 2>&1 | tail -3
+-    fi
++    echo "graphify is not installed for $PYTHON" >&2
++    exit 1
+ fi
+ # Write interpreter path for all subsequent steps (persists across invocations)
+ mkdir -p graphify-out
+@@ -111,9 +105,7 @@
+ GRAPHIFY_ROOT_EOF
+ ```
+ 
+-If the import succeeds, print nothing and move straight to Step 2.
+-
+-**In every subsequent bash block, replace `python3` with `$(cat graphify-out/.graphify_python)` to use the correct interpreter.**
++If the import succeeds, print nothing and move straight to Step 2. If graphify is missing, say so and ask before installing or upgrading anything (`uv tool install graphifyy`, or pip); rerun this block once the user has authorized it and it is installed.
+ 
+ ### Step 2 - Detect files
+ 
+@@ -164,26 +156,19 @@
+ 
+ ### Step 3 - Extract entities and relationships
+ 
+-**Before starting:** note whether `--mode deep` was given. You must pass `DEEP_MODE=true` to every subagent in Step B2 if it was. Track this from the original invocation - do not lose it.
++**Before starting:** note whether `--mode deep` was given. If it was, Step B2 uses `DEEP_MODE=true`, including in every subagent prompt. Track this from the original invocation - do not lose it.
+ 
+ This step has two parts: **structural extraction** (deterministic, free) and **semantic extraction** (LLM, costs tokens).
+ 
+-> **graphify needs no API key. Never ask the user for one, and never block on one.** Code is extracted structurally (AST) with no LLM and no key at all — a code-only corpus (the common `/graphify .` on a repo) skips semantic extraction entirely, so it needs nothing here: go straight to Part A and skip Part B. Semantic extraction (only for docs, papers, and images) uses Gemini **only if** `GEMINI_API_KEY`/`GOOGLE_API_KEY` is already set; otherwise the host agent itself is the LLM. graphify does **not** read `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, or any other provider key. If you catch yourself about to prompt for, wait on, or stop because of a missing API key, that is a misread of this skill — proceed without one.
+-
+-**Before semantic extraction:** check whether `GEMINI_API_KEY` or `GOOGLE_API_KEY` is set. If neither is set, print this one-liner to the user:
+-> Tip: set `GEMINI_API_KEY` or `GOOGLE_API_KEY` to use Gemini for semantic extraction (`pip install 'graphifyy[gemini]'`).
+-
+-Print it once, then continue — do not wait for the user to supply a key. If `GEMINI_API_KEY` or `GOOGLE_API_KEY` IS set, use `graphify.llm.extract_corpus_parallel(files, backend="gemini")` for semantic extraction instead of dispatching subagents. The default Gemini model is `gemini-3-flash-preview`; set `GRAPHIFY_GEMINI_MODEL` or pass `--model` in headless CLI flows to override it.
+-
+-> **No other API keys are read.** When `GEMINI_API_KEY`/`GOOGLE_API_KEY` are unset, semantic extraction falls to the host agent itself — the running session is the LLM. On a host that dispatches subagents (e.g. Claude Code), dispatch them as written in Part B. On a host that runs the CLI directly in a terminal and cannot dispatch subagents, do not stall: a code-only corpus has no semantic work, so write the empty semantic file (Part B "Fast path") and continue to Part C; for a corpus with docs/papers/images, either set a Gemini key or extract those inline yourself, but in no case prompt for `ANTHROPIC_API_KEY` — that prompt is a misread of this skill.
++> **graphify needs no API key. Never ask for one or block on one.** Code is extracted structurally (AST) with no LLM, so a code-only corpus goes straight to Part A and Part B's fast path. For docs, papers and images, you (or subagents you start) are the LLM.
++>
++> **A key in the environment is not authorization.** Sending project data to an external provider (Gemini or any other backend) or using a paid API credential needs the user's explicit authorization. Do not check for keys or suggest setting one. Only when the user has authorized Gemini, run Step B0, then call `graphify.llm.extract_corpus_parallel([Path(f) for f in uncached], backend="gemini", root=Path(INPUT_PATH))` instead of Steps B1-B2, save the returned dict as `graphify-out/.graphify_chunk_01.json`, and continue with Step B3. The default model is `gemini-3-flash-preview`; override it with `GRAPHIFY_GEMINI_MODEL` or `--model`.
+ 
+-**Run Part A (AST) and Part B (semantic) in parallel. Dispatch all semantic subagents AND start AST extraction in the same message. Both can run simultaneously since they operate on different file types. Merge results in Part C as before.**
+-
+-Note: Parallelizing AST + semantic saves 5-15s on large corpora. AST is deterministic and fast; start it while subagents are processing docs/papers.
++Part A (AST) and Part B (semantic) work on different files, so run them in parallel: if you delegate Part B, start AST extraction in the same message. Merge the results in Part C.
+ 
+ #### Part A - Structural extraction for code files
+ 
+-For any code files detected, run AST extraction in parallel with Part B subagents:
++For any code files detected, run AST extraction in parallel with Part B:
+ 
+ ```bash
+ $(cat graphify-out/.graphify_python) -c "
+@@ -211,9 +196,9 @@
+ "
+ ```
+ 
+-#### Part B - Semantic extraction (parallel subagents)
++#### Part B - Semantic extraction (direct or delegated)
+ 
+-**Fast path:** If detection found zero docs, papers, and images (code-only corpus), skip Part B entirely and go straight to Part C. AST handles code - there is nothing for semantic subagents to do. **First write an empty semantic file** so Part C's merge has its input (it reads `.graphify_semantic.json` unconditionally; without this a code-only run hits `FileNotFoundError`):
++**Fast path:** If detection found zero docs, papers, and images (code-only corpus), skip Part B entirely and go straight to Part C. AST handles code - there is nothing to extract semantically. **First write an empty semantic file** so Part C's merge has its input (it reads `.graphify_semantic.json` unconditionally; without this a code-only run hits `FileNotFoundError`):
+ 
+ ```bash
+ $(cat graphify-out/.graphify_python) -c "
+@@ -223,9 +208,9 @@
+ "
+ ```
+ 
+-**MANDATORY: You MUST use the Agent tool here. Reading files yourself one-by-one is forbidden - it is 5-10x slower. If you do not use the Agent tool you are doing this wrong.**
++Extract directly or delegate to subagents, whichever fits the corpus: parallel subagents are much faster for several chunks, and one small chunk is often quicker to read yourself. Either way, Step B3 merges one `graphify-out/.graphify_chunk_NN.json` per chunk.
+ 
+-Before dispatching subagents, print a timing estimate:
++When delegating, first print a timing estimate:
+ - Load `total_words` and file counts from `graphify-out/.graphify_detect.json`
+ - Estimate agents needed: `ceil(uncached_non_code_files / 22)` (chunk size is 20-25 files, capped at ~6000 total lines)
+ - Estimate time: ~45s per agent batch (they run in parallel, so total ≈ 45s × ceil(agents/parallel_limit))
+@@ -233,9 +218,9 @@
+ 
+ **Step B0 - Check extraction cache first**
+ 
+-Before dispatching any subagents, check which files already have cached extraction results:
++Before extracting anything, check which files already have cached extraction results:
+ 
+-SPEC_PATH below is the **absolute** path of the `references/extraction-spec.md` that ships beside this SKILL.md — the same file Step B2 loads and hands to every subagent. It is the extraction prompt, so cache entries are attributed to it: when a graphify upgrade changes the prompt, entries produced by the old one are re-extracted instead of replayed, and unchanged prompts keep their entries (#1939). Substitute the real path in both Step B0 and Step B3 — pass the same one to each, and do not drop the argument.
++SPEC_PATH below is the **absolute** path of the `references/extraction-spec.md` that ships beside this SKILL.md — the same file Step B2 loads. It is the extraction prompt, so cache entries are attributed to it: when a graphify upgrade changes the prompt, entries produced by the old one are re-extracted instead of replayed, and unchanged prompts keep their entries (#1939). Substitute the real path in both Step B0 and Step B3 — pass the same one to each, and do not drop the argument.
+ 
+ ```bash
+ $(cat graphify-out/.graphify_python) -c "
+@@ -267,7 +252,7 @@
+ "
+ ```
+ 
+-Only dispatch subagents for files listed in `graphify-out/.graphify_uncached.txt`. If all files are cached, skip Steps B1 and B2 but still run Step B3's commands: its merge is the only Part B step that writes `graphify-out/.graphify_semantic.json`, and Part C reads that file unconditionally. Do not write an empty `.graphify_semantic.json` instead, because that drops every cached node.
++Only extract the files listed in `graphify-out/.graphify_uncached.txt`. If all files are cached, skip Steps B1 and B2 but still run Step B3's commands: its merge is the only Part B step that writes `graphify-out/.graphify_semantic.json`, and Part C reads that file unconditionally. Do not write an empty `.graphify_semantic.json` instead, because that drops every cached node.
+ 
+ **Step B1 - Split into chunks**
+ 
+@@ -275,11 +260,15 @@
+ 
+ Both bounds matter. The line bound is not only about the 2000-line Read cap: a subagent holding 25 files splits its attention across all of them and skims the dense ones, and a 590-line plan can come back with zero nodes that way. Bounding content as well as file count is what keeps a chunk's coverage honest (#2225).
+ 
+-**Step B2 - Dispatch ALL subagents in a single message (Codex)**
++**Step B2 - Extract each chunk (Codex)**
++
++`references/extraction-spec.md` holds the extraction prompt (JSON schema, node-ID rules, confidence rubric, hyperedge and vision rules). Load it only here, only when at least one chunk holds a doc, paper, or image.
++
++**Direct:** follow the prompt yourself for each chunk and write the same JSON to `graphify-out/.graphify_chunk_NN.json`, leaving the token counts at 0. The rest of this step covers delegation.
+ 
+ > **Codex platform:** Uses `spawn_agent` + `wait_agent` + `close_agent` instead of the Agent tool.
+ > Requires `multi_agent = true` under `[features]` in `~/.codex/config.toml`.
+-> If `spawn_agent` is unavailable, tell the user to add that config and restart Codex.
++> If `spawn_agent` is unavailable, extract directly and tell the user that this config enables delegation.
+ 
+ Call `spawn_agent` once per chunk — ALL in the same response so they run in parallel. Build the message by wrapping the extraction prompt in task-delegation framing:
+ 
+@@ -300,21 +289,21 @@
+ 
+ Subagent prompt template:
+ 
+-See `references/extraction-spec.md` for the compact subagent prompt (rules, node-ID format, confidence rubric, hyperedge and vision rules, JSON schema). Load it only here, only when at least one chunk holds a doc, paper, or image; a pure-code corpus has skipped Part B and never reads it. Pass each agent that prompt verbatim with FILE_LIST, CHUNK_NUM, TOTAL_CHUNKS, and DEEP_MODE substituted, and have it return the JSON inline.
++Pass each agent that prompt verbatim with FILE_LIST, CHUNK_NUM, TOTAL_CHUNKS, and DEEP_MODE substituted, and have it return the JSON inline.
+ 
+ **Step B3 - Collect, cache, and merge**
+ 
+-Wait for all subagents. For each result:
++Once every chunk is done (wait for all subagents if you delegated), check each result:
+ - Check that `graphify-out/.graphify_chunk_NN.json` exists on disk — this is the success signal
+ - If the file exists and contains valid JSON with `nodes` and `edges`, include it and save to cache
+-- If the file is missing, the subagent was likely dispatched as read-only (Explore type) — print a warning: "chunk N missing from disk — subagent may have been read-only. Re-run with general-purpose agent." Do not silently skip.
+-- If a subagent failed or returned invalid JSON, print a warning and skip that chunk - do not abort
++- If the file is missing, print a warning that names the chunk. Do not silently skip.
++- If extraction of a chunk failed or produced invalid JSON, print a warning and skip that chunk - do not abort
+ 
+-If more than half the chunks failed or are missing, stop and tell the user to re-run and ensure `subagent_type="general-purpose"` is used.
++If more than half the chunks failed or are missing, stop and tell the user to re-run.
+ 
+ **Step B3.5 - Verify each reported file was actually read to its end**
+ 
+-A subagent that only read the first Read call's worth of a long file still writes a well-formed chunk, so "chunk file exists and parses" is not evidence of coverage. Compare each file's self-reported `coverage` against its real length:
++An extractor that only read the first Read call's worth of a long file still writes a well-formed chunk, so "chunk file exists and parses" is not evidence of coverage. Compare each file's self-reported `coverage` against its real length:
+ 
+ ```bash
+ $(cat graphify-out/.graphify_python) -c "
+@@ -351,7 +340,7 @@
+ 
+ Tell the user which files came up short and what was lost (the line counts are printed above). The nodes already extracted for those files are kept - they are still true - but the file is cached as partial and left unstamped in the manifest below, so the next `--update` re-dispatches it and replace-on-re-extract swaps the partial node set for a complete one. This is the same mechanism the library path uses for a truncated LLM response (#933, #1950), so both paths now recover instead of silently keeping a half-read file forever. A file a subagent did not report at all is not counted as partial - there is nothing to compare against - which is why the prompt rule in `references/extraction-spec.md` asks for the count in the first place.
+ 
+-Merge all chunk files into `.graphify_semantic_new.json`. **After each Agent call completes, read the real token counts from the Agent tool result's `usage` field and write them back into the chunk JSON before merging** — the chunk JSON itself always has placeholder zeros. Then run:
++Merge all chunk files into `.graphify_semantic_new.json`. **For delegated chunks, write the real token counts, where the agent result reports them, into the chunk JSON before merging.** Without a reported count (including direct extraction), leave zeros and say in the final report that those tokens were not measured. Then run:
+ ```bash
+ $(cat graphify-out/.graphify_python) -c "
+ import json, glob
+@@ -535,8 +524,6 @@
+ 
+ If this step prints `ERROR: Graph is empty`, stop and tell the user what happened - do not proceed to labeling or visualization.
+ 
+-INPUT_PATH is read from `graphify-out/.graphify_root`; there is no path to substitute.
+-
+ ### Step 4.5 - Graph health check (read-only integrity gate)
+ 
+ A non-destructive diagnostic on the extraction, before labeling. It surfaces edge collapse, dangling/missing endpoints, and self-loops — the silent-corruption modes of incremental updates and AST/LLM id mismatches. Read-only; never aborts.
+@@ -612,8 +599,6 @@
+ ```
+ 
+ Replace `LABELS_DICT` with the actual dict you constructed (e.g. `{0: "Attention Mechanism", 1: "Training Pipeline"}`).
+-INPUT_PATH is read from `graphify-out/.graphify_root`; there is no path to substitute.
+-
+ ### Step 6 - Generate Obsidian vault (opt-in) + HTML
+ 
+ **Generate HTML always** (unless `--no-viz`). **Obsidian vault only if `--obsidian` was explicitly given** — skip it otherwise, it generates one file per node.
+@@ -716,8 +701,6 @@
+ rm -f graphify-out/.needs_update 2>/dev/null || true
+ ```
+ 
+-INPUT_PATH is read from `graphify-out/.graphify_root` (the scan root Steps 4-5 used), so the manifest is relativized to the scan root.
+-
+ Tell the user (omit the obsidian line unless --obsidian was given):
+ ```
+ Graph complete. Outputs in PATH_TO_DIR/graphify-out/
+@@ -728,8 +711,6 @@
+   obsidian/             - Obsidian vault (only if --obsidian was given)
+ ```
+ 
+-If graphify saved you time, consider supporting it: https://github.com/sponsors/safishamsi
+-
+ Replace PATH_TO_DIR with the actual absolute path of the directory that was processed.
+ 
+ If PATH_TO_DIR is inside a git repository, add one line to the report: `graphify-out/` was written into the working tree, so unless the repository already ignores it, it will show in `git status`; the user can add `graphify-out/` to `.gitignore`, or commit only the outputs their team should share (see https://docs.graphify.com/guides/team-workflows).
+@@ -741,14 +722,6 @@
+ 
+ Do NOT paste the full report - just those three sections. Keep it concise.
+ 
+-Then immediately offer to explore. Pick the single most interesting suggested question from the report - the one that crosses the most community boundaries or has the most surprising bridge node - and ask:
+-
+-> "The most interesting question this graph can answer: **[question]**. Want me to trace it?"
+-
+-If the user says yes, run `/graphify query "[question]"` on the graph and walk them through the answer using the graph structure - which nodes connect, which community boundaries get crossed, what the path reveals. Keep going as long as they want to explore. Each answer should end with a natural follow-up ("this connects to X - want to go deeper?") so the session feels like navigation, not a one-shot report.
+-
+-The graph is the map. Your job after the pipeline is to be the guide.
+-
+ ---
+ 
+ ## Interpreter guard for subcommands
+--- a/.codex/skills/graphify/references/update.md
++++ b/.codex/skills/graphify/references/update.md
+@@ -227,7 +227,9 @@
+ Skip Steps 1–3. Re-run clustering on the existing graph:
+ 
+ ```bash
+-graphify cluster-only .
++GRAPHIFY_BACKEND=none graphify cluster-only .
+ ```
+ 
+-`graphify cluster-only .` is **self-contained**: it re-clusters, names communities, and regenerates `GRAPH_REPORT.md`, `graph.json`, and `graph.html` from the existing graph. **Do not re-run Steps 5–9** — they read intermediate files (`.graphify_extract.json`, `.graphify_detect.json`, `.graphify_analysis.json`) that a prior build's cleanup (Step 9) already deleted, so they raise `FileNotFoundError` (#1392). When it finishes, present the refreshed `GRAPH_REPORT.md` summary as usual.
++`GRAPHIFY_BACKEND=none` stops the CLI from picking an LLM backend from API keys in the environment; communities get names from their hub nodes. Pass `--backend` only for a provider the user has authorized.
++
++`graphify cluster-only` is **self-contained**: it re-clusters, names communities, and regenerates `GRAPH_REPORT.md`, `graph.json`, and `graph.html` from the existing graph. **Do not re-run Steps 5–9** — they read intermediate files (`.graphify_extract.json`, `.graphify_detect.json`, `.graphify_analysis.json`) that a prior build's cleanup (Step 9) already deleted, so they raise `FileNotFoundError` (#1392). When it finishes, present the refreshed `GRAPH_REPORT.md` summary as usual.
+--- a/.codex/skills/graphify/references/github-and-merge.md
++++ b/.codex/skills/graphify/references/github-and-merge.md
+@@ -30,10 +30,11 @@
+ The skill pipeline writes all intermediate and final outputs to `graphify-out/` in the current working directory. Running the skill on each subfolder separately will clobber the same output dir. Instead, use the CLI directly for each subfolder — it places `graphify-out/` *inside* the scanned path:
+ 
+ ```bash
+-graphify extract ./core/     # → ./core/graphify-out/graph.json
+-graphify extract ./service/  # → ./service/graphify-out/graph.json
+-graphify extract ./platform/ # → ./platform/graphify-out/graph.json
+-# Add --backend gemini|kimi|openai|deepseek|claude-cli depending on which API key you have set
++GRAPHIFY_BACKEND=none graphify extract ./core/ --code-only      # → ./core/graphify-out/graph.json
++GRAPHIFY_BACKEND=none graphify extract ./service/ --code-only   # → ./service/graphify-out/graph.json
++GRAPHIFY_BACKEND=none graphify extract ./platform/ --code-only  # → ./platform/graphify-out/graph.json
++# Without these two settings the CLI sends docs to whichever provider has an API key in the environment.
++# Use --backend (and drop --code-only) only for a provider the user has authorized.
+ 
+ # Then merge at the project root:
+ graphify merge-graphs \
+--- a/.codex/skills/graphify/references/add-watch.md
++++ b/.codex/skills/graphify/references/add-watch.md
+@@ -27,7 +27,7 @@
+ Replace `URL` with the actual URL, `AUTHOR` with the user's name if provided, `CONTRIBUTOR` likewise. If the command exits with an error, tell the user what went wrong - do not silently continue. After a successful save, automatically run the `--update` pipeline on `./raw` to merge the new file into the existing graph.
+ 
+ Supported URL types (auto-detected):
+-- YouTube / any video URL → audio downloaded via yt-dlp, transcribed to `.txt` on next run (requires `pip install 'graphifyy[video]'`)
++- YouTube / any video URL → audio downloaded via yt-dlp, transcribed to `.txt` on next run (requires the `graphifyy[video]` extra; ask before installing it)
+ - Twitter/X → fetched via oEmbed, saved as `.md` with tweet text and author
+ - arXiv → abstract + metadata saved as `.md`
+ - PDF → downloaded as `.pdf`

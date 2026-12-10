@@ -43,3 +43,6 @@ screen_reader_detection_done = true
 [notice]
 hide_rate_limit_model_nudge = true
 hide_full_access_warning = true
+
+[shell_environment_policy]
+set = { GRAPHIFY_BACKEND = "none" }

@@ -13,6 +13,7 @@ agents/
 ├── policies/                      # Authoritative cross-agent engineering & recovery policies
 │   ├── rollback-policy.md         # Permanent Safe Rollback Policy (10 core invariants)
 │   └── engineering-policy.md      # Risk-adaptive quality & testing standards
+├── graphify/                      # Local Graphify skill patch and upgrade notes (not installed)
 ├── shared/                        # Shared hierarchical instruction files
 │   ├── AGENTS.md                  # Global root instructions (graphify + safe rollback)
 │   └── GEMINI.md                  # Working agreement for AGY (native /swarm, /model, built-in subagents)
@@ -440,8 +441,8 @@ AGY01; both profiles use absolute paths, because AGY01 runs with `HOME` set to i
   `agentMode` matters: AGY 1.5.7 and later default to Auto mode, where a reviewer model approves an escape from the
   sandbox and treats the owner's own request as consent. `accept-edits` makes `toolPermission` govern, so an escape
   is a human prompt.
-* The `agy01` wrapper in `~/.local/bin` execs the real binary without `--dangerously-skip-permissions`
-  (Maestrum passes its own flags). Wrappers are machine-specific and not managed here.
+* The `agy01` wrapper in `~/.local/bin` execs the real binary without `--dangerously-skip-permissions`.
+  Wrappers are machine-specific and not managed here.
 * `mcp_config.json` in both profiles is `{"mcpServers": {}}`. Serena is opt-in per project (`.agents/mcp_config.json`).
 * AGY00 is unchanged beyond the deny rules. Start AGY sessions in a project directory, not in `$HOME`: a sandboxed
   session started in `$HOME` mounts the whole home read-write. The `commands` ask rules (ten local-destruction git
@@ -455,8 +456,7 @@ managed, referenced or shipped; delete them when you choose (the installer ignor
 `~/.gemini/config/agents/{architect-argon,auditor-argon}` and the `agy01-argon-exp` wrapper (the shipped Codex rules
 keep a `prompt` line for it, so Codex asks while the wrapper exists). The rest of the AGY role layer (`agy-role`, `agy-swarm`,
 the other role agents, `readonly_guard.py`, `agy01-role`, `agy01-swarm`, `agy01-orchestrator-*`) is deliberately
-still installed and no longer referenced by the instructions. Retire it after two weeks without a role launch;
-`readonly_guard.py` last, because Maestrum workers inherit its hook entry.
+still installed and no longer referenced by the instructions. Retire it after two weeks without a role launch.
 
 **Agent Sync staging preview.** It still treats Serena in both AGY profiles as canonical. On the accepted
 configuration it therefore reports `mcp-serena-absent` and `registration-absent` for AGY00 and AGY01 and
