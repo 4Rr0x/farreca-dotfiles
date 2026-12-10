@@ -52,7 +52,7 @@ AGY = str(USER_HOME / ".local/bin/agy")
 GIT = "/usr/bin/git"
 EVENT_LOG = USER_HOME / ".local/state/agy-delegate/events.jsonl"
 # Containment pins (C0.2): constants only, never read from env or CLI. Upgrade procedure: REVALIDATE.md.
-AGY_PIN = {"sha256": "f3eb9b40b736feb411c086e41f2bb314af91470c60d4fe1973125482f983e449", "version": "1.5.25"}
+AGY_PIN = {"sha256": "fc82b2d1a2bd7e70eca6aca6e77094cc05026be44ded2de33019f5cb5749ae10", "version": "1.5.27"}
 AGENTS_DIR = Path(__file__).resolve().parent / "agents"
 AGENT_PINS = {"research": {"sha256": "e943d63fbc812987f757dd7318791ca437aa77a6d3c21b19f29eb29f0a524fcb",
                            "tools": ("read_file",)},
@@ -71,9 +71,9 @@ WORKSPACE_MODES = {"research", "implement"}
 # AGENTS.md/GEMINI.md/CLAUDE.md only inject context, but they are agent-defining text, so over-match is the default
 # (the caller's prompt carries any needed instructions). Implementation mode reuses is_agy_config() for patch rejection.
 # F5 evidence (binary strings): audit/F5-strings.txt. Workspace loaders are {.agents,_agents,.agent,_agent}/ (skills, rules,
-# workflows, plugins, agents), plus imports from .claude/.gemini/.cursor/.windsurf/.continue; top-level skills/ is NOT a loader.
+# workflows, plugins, agents), plus imports from .claude/.gemini/.cursor/.windsurf/.continue/.aider/.copilot; top-level skills/ is NOT a loader.
 CONFIG_DIRS = frozenset({".agents", ".agent", "_agents", "_agent", ".codex"})  # the other tools are over-matched by prefix
-CONFIG_DIR_PREFIXES = (".antigravity", ".jetski", ".gemini", ".claude", ".cursor", ".windsurf", ".codeium", ".continue")
+CONFIG_DIR_PREFIXES = (".antigravity", ".jetski", ".gemini", ".claude", ".cursor", ".windsurf", ".codeium", ".continue", ".aider", ".copilot")
 CONFIG_FILES = frozenset({"hooks.json", "mcp_config.json", "mcp.json", ".mcp.json", "skills.json", "plugins.json",
                           "agents.md", "agent.md", "gemini.md", "claude.md", ".clinerules"})  # .windsurfrules/.cursorrules: prefix
 

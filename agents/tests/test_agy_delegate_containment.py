@@ -198,8 +198,8 @@ class AgyAdmission(Base):
 
     def test_real_pin_constant_and_version_metadata(self):
         pin = runpy.run_path(str(RUNNER))["AGY_PIN"]
-        self.assertEqual(pin, {"sha256": "f3eb9b40b736feb411c086e41f2bb314af91470c60d4fe1973125482f983e449",
-                               "version": "1.5.25"})
+        self.assertEqual(pin, {"sha256": "fc82b2d1a2bd7e70eca6aca6e77094cc05026be44ded2de33019f5cb5749ae10",
+                               "version": "1.5.27"})
 
 
 class Allowlist(Base):

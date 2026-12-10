@@ -172,7 +172,9 @@ POSITIVE = [".agents/hooks.json", ".agents/rules/r.md", "a/.agent/rules/r.md", "
             "AGENTS.md", "sub/GEMINI.md", "sub/CLAUDE.md", "A/.AGENTS/Hooks.JSON", "X/_Agents/y", "deep/er/hooks.json",
             # F5 (binary strings, audit/F5-strings.txt): _agent loader root, agent.md, plugins.json, Windsurf/Continue/Codeium/Cline lineage
             "_agent/workflows.json", "docs/agent.md", "p/plugins.json", "w/.windsurf/skills/s/SKILL.md", "x/.continue/skills/s", "x/.codeium/c",
-            ".windsurfrules", "a/.cursorrules", "a/.clinerules", ".claude-plugin/plugin.json", ".gemini-plugin/plugin.json"]
+            ".windsurfrules", "a/.cursorrules", "a/.clinerules", ".claude-plugin/plugin.json", ".gemini-plugin/plugin.json",
+            # 1.5.27 binary strings: other tools' skills directories
+            "x/.aider/skills/s/SKILL.md", "x/.copilot/skills/s/SKILL.md"]
 NEGATIVE = ["src/agents/foo.py", "skills/a/SKILL.md", ".vscode/settings.json", "settings.json", "README.md", "hooks.py", "src/hooks.jsonl", "agents.txt", "my_agents/x",
             "a/.agentsx/f", "pkg/mcp_config.py", "gemini.mdx"]
 
