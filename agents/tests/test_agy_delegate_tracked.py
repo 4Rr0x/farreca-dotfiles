@@ -94,6 +94,7 @@ class InProcess(Base):
 
     def load(self, home=None):
         mod = runpy.run_path(str(RUNNER))["main"].__globals__  # the functions' live namespace
+        (self.tmp / "token").write_text(json.dumps({"token": {"access_token": "synthetic-access-" + "a" * 32}}))
         mod["live_profile_ready"] = lambda worker, role, model: (self.tmp / "token", None)
         mod["BWRAP"] = "/usr/bin/true"
         fake_agy = self.tmp / "fake-agy"
@@ -253,7 +254,7 @@ class InProcess(Base):
         self.forbid_object_reads(mod)
         rc, env = self.run_main(mod, repo)
         self.assertFalse(marker.exists(), "repository-configured ssh command was executed")
-        self.assert_strict_fallback(rc, env, repo)
+        self.assert_refused(rc, env)
 
     def test_git_flags_block_lazy_fetch_transports_even_without_the_promisor_precheck(self):
         # Defense in depth: even if a promisor repo got past the precheck, the git command line itself must not
@@ -286,44 +287,22 @@ class InProcess(Base):
         no_popen.Popen = mock.Mock(side_effect=AssertionError("git object read attempted"))
         mod["subprocess"] = no_popen
 
-    def assert_strict_fallback(self, rc, env, workspace, foreign=()):
-        """Not eligible for a snapshot: the original directory goes through the strict validator, as a non-git dir."""
-        self.assertEqual(rc, 0, env)
-        self.assertEqual(self.calls[-1]["workspace"], workspace)
-        self.assertIsNone(env["result"]["workspace"]["snapshot_revision"])
-        self.assertFalse(env["result"]["workspace"]["uncommitted_changes_excluded"])
-        for name in foreign:
-            self.assertNotIn(name, self.calls[-1]["files"])
-            self.assertNotIn(name, self.calls[-1]["prompt"])
+    def assert_refused(self, rc, env):
+        """Not eligible for a snapshot: refused, never read as a plain directory."""
+        self.assertEqual((rc, env["event"]["failure_class"]), (2, "invalid_workspace"), env)
+        self.assertEqual(self.calls, [])
         self.assertEqual(snapshot_dirs(), self.snaps_before)
 
-    def test_planted_gitfile_pointing_at_another_repo_falls_back_to_strict(self):
+    def test_planted_gitfile_pointing_at_another_repo_is_refused(self):
         other = self.make_repo()
         victim = self.planted("victim", other / ".git")
         mod = self.load()
         self.forbid_object_reads(mod)
         rc, env = self.run_main(mod, victim)
-        self.assert_strict_fallback(rc, env, victim, foreign=("README.md", "src/app.py"))
-        self.assertEqual(set(self.calls[0]["files"]), {".git", "decoy.txt"})
-
-    def assert_no_snapshot(self, rc, env, workspace, foreign=()):
-        """Ineligible: no object read happened; the strict validator either admitted the original dir or denied it."""
-        self.assertNotIn("ls-tree", self.git_argv)
-        self.assertEqual(snapshot_dirs(), self.snaps_before)
-        if rc == 0:
-            self.assertEqual(self.calls[-1]["workspace"], workspace)
-            self.assertIsNone(env["result"]["workspace"]["snapshot_revision"])
-        else:
-            self.assertEqual((rc, env["event"]["failure_class"]), (2, "invalid_workspace"))
-            self.assertEqual(self.calls, [])
-        for call in self.calls:
-            for name in foreign:
-                self.assertNotIn(name, call["files"])
-                self.assertNotIn(name, call["prompt"])
+        self.assert_refused(rc, env)
 
     def test_git_metadata_with_symlinks_or_special_files_is_never_trusted(self):
         other = self.make_repo()
-        known = self.head(other)
         cases = {}
         # PoC: a real .git dir whose objects and refs are symlinks into another repository
         poc = self.tmp / "poc"
@@ -367,9 +346,10 @@ class InProcess(Base):
                 mod = self.load()
                 self.forbid_object_reads(mod)
                 rc, env = self.run_main(mod, ws)
-                self.assert_no_snapshot(rc, env, ws, foreign=(known,) if label == "worktree_common" else ("README.md", "src/app.py", known))
+                self.assertNotIn("ls-tree", self.git_argv)
+                self.assert_refused(rc, env)
 
-    def test_walk_bound_exceeded_falls_back_to_strict_and_legit_repo_still_snapshots(self):
+    def test_walk_bound_exceeded_is_refused_and_legit_repo_still_snapshots(self):
         repo = self.make_repo(plain=True)
         mod = self.load()
         rc, env = self.run_main(mod, repo)
@@ -379,7 +359,7 @@ class InProcess(Base):
         self.forbid_object_reads(mod)
         mod["GIT_META_MAX_ENTRIES"] = 3
         rc, env = self.run_main(mod, repo)
-        self.assert_strict_fallback(rc, env, repo)
+        self.assert_refused(rc, env)
         # an expired deadline during the walk is "not eligible", never a crash
         big = self.tmp / "bigmeta"
         big.mkdir()
@@ -395,7 +375,7 @@ class InProcess(Base):
         with self.assertRaises(mod["NotEligible"]):  # unreadable metadata is ineligible, not an OSError crash
             mod["walk_git_metadata"]({locked}, time.monotonic() + 60)
 
-    def test_planted_git_directory_with_commondir_or_alternates_falls_back_to_strict(self):
+    def test_planted_git_directory_with_commondir_or_alternates_is_refused(self):
         other = self.make_repo()
         known = self.head(other)
         # (a) .git dir whose `commondir` file names another repository
@@ -417,8 +397,7 @@ class InProcess(Base):
             mod = self.load()
             self.forbid_object_reads(mod)
             rc, env = self.run_main(mod, victim_dir)
-            self.assert_strict_fallback(rc, env, victim_dir, foreign=("README.md", "src/app.py", "sub/top.txt"))
-            self.assertNotIn(known, self.calls[-1]["prompt"])
+            self.assert_refused(rc, env)
 
     def test_symlinked_dotgit_stays_denied_by_the_strict_validator(self):
         other = self.make_repo()
@@ -431,7 +410,7 @@ class InProcess(Base):
         self.assertEqual((rc, env["event"]["failure_class"]), (2, "invalid_workspace"))
         self.assertEqual(self.calls, [])
 
-    def test_missing_back_pointer_and_foreign_admin_dirs_fall_back_to_strict(self):
+    def test_missing_back_pointer_and_foreign_admin_dirs_are_refused(self):
         main = self.make_repo(plain=True)
         for name in ("one", "two", "three"):
             git(main, "worktree", "add", "-q", "-b", name, str(self.tmp / name))
@@ -442,9 +421,9 @@ class InProcess(Base):
             mod = self.load()
             self.forbid_object_reads(mod)
             rc, env = self.run_main(mod, ws)
-            self.assert_strict_fallback(rc, env, ws, foreign=("README.md",) if ws == victim else ())
+            self.assert_refused(rc, env)
 
-    def test_submodule_and_separate_git_dir_fall_back_to_strict(self):
+    def test_submodule_and_separate_git_dir_are_refused(self):
         sub = self.tmp / "subsrc"
         sub.mkdir()
         (sub / "s.txt").write_text("sub\n")
@@ -467,7 +446,7 @@ class InProcess(Base):
             mod = self.load()
             self.forbid_object_reads(mod)
             rc, env = self.run_main(mod, ws)
-            self.assert_strict_fallback(rc, env, ws)
+            self.assert_refused(rc, env)
 
     def test_real_git_worktree_is_admitted_and_snapshot_is_its_own_head(self):
         main = self.make_repo()
@@ -551,19 +530,14 @@ class InProcess(Base):
         self.assertEqual(rc, 0, env)
         self.assertEqual(env["result"]["workspace"]["files"], 5)
 
-    def test_non_git_dir_with_symlink_stays_invalid_and_plain_dir_has_no_snapshot(self):
+    def test_non_git_dir_is_refused(self):
         plain = self.tmp / "plain"
         plain.mkdir()
         (plain / "a.txt").write_text("a")
         mod = self.load()
         rc, env = self.run_main(mod, plain)
-        self.assertEqual(rc, 0, env)
-        self.assertEqual(self.calls[0]["workspace"], plain)  # not snapshotted
-        self.assertEqual(env["result"]["workspace"], {"snapshot_revision": None, "uncommitted_changes_excluded": False,
-                                                      "files": 1, "inventory_truncated": False, "config_excluded": 0})
-        (plain / "evil").symlink_to(plain / "a.txt")
-        rc, env = self.run_main(mod, plain)
-        self.assertEqual((rc, env["event"]["failure_class"]), (2, "invalid_workspace"))
+        self.assertEqual((rc, env["event"]["failure_class"]), (2, "invalid_workspace"), env)
+        self.assertEqual(self.calls, [])
 
     def test_forbidden_roots_and_agent_config_dirs_still_denied(self):
         home = self.tmp / "home"
@@ -598,6 +572,9 @@ class InProcess(Base):
         plain.mkdir()
         for i in range(1500):
             (plain / f"file_with_a_long_name_{i:05d}.txt").write_text("")
+        git(plain, "init", "-q")
+        git(plain, "add", "-A")
+        git(plain, "commit", "-q", "-m", "i")
         mod = self.load()
         rc, env = self.run_main(mod, plain)
         self.assertEqual(rc, 0, env)

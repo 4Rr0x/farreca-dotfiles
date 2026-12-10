@@ -379,8 +379,8 @@ native-first configuration with the by-hand steps below; the installer alone lea
   only steers sign-in; it does NOT block API keys at runtime; managed settings block most such paths, but in 2.1.332
   a saved `/login` Console key, or a shell-set `CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST` with an API key or auth token,
   still passed).
-* env `GEMINI_API_KEY=""`: a stopgap that overrides an exported key inside Claude Code sessions. Remove it once the
-  key is confirmed revoked and gone from `~/.bashrc`.
+* env `GEMINI_API_KEY=""`: a stopgap that overrides an exported key inside Claude Code sessions. The owner
+  confirmed the key's revocation on 2026-12-10; removing the stopgap is a separate cleanup.
 * The only registered hook is the passive telemetry hook. The Opus gate, Serena guard, evidence hook and AGY routing
   reminder are retired and no longer shipped.
 
@@ -400,18 +400,33 @@ but makes no `PATH` entry and no workspace allowlist. By hand:
 * `ln -s ~/.local/share/agy-delegate-kit/m1m4r1/tools/agy-delegate/agy-delegate ~/.local/bin/agy-delegate`
   (the instructions and skills call that path).
 * `~/.config/agy-delegate/workspaces.json`: the owner's allowlist, specific to the machine; without it a live call
-  returns `invalid_workspace`.
+  returns `invalid_workspace`. Each entry is the top level of a Git work tree.
 * Run `agy-delegate --self-check`. If the installed AGY differs from the pinned build, every live call fails closed
   until `agy/delegate/REVALIDATE.md` has been followed.
 
-**Known `agy-delegate` defects: resolve before adding workspaces to the allowlist** (recorded 2026-12-10).
+**What a live `agy-delegate` research call accepts and returns.**
 
-1. Confirmed in code: a partial clone, a repository using alternates, or one with no commits is treated as a plain
-   directory, so uncommitted files can reach AGY, although the skills promise committed `HEAD` only.
-2. Inferred, not verified: research answers are not scanned for the AGY token, which is mounted in the sandbox
-   behind an exact-path deny. Write mode does scan.
-3. Inferred, not verified: `--prompt-file` is not limited by the workspace allowlist (32 KB cap), and the
-   repository top level is not rechecked against forbidden roots.
+* Workspace: only a Git work tree or linked worktree, exported from committed `HEAD`; the live directory is never
+  handed over. Everything else returns `invalid_workspace`: a plain folder (including an external work tree set with
+  `--work-tree` or `core.worktree`), and a repository that cannot be exported (no commits, partial clone, alternates,
+  submodule, separate Git directory, bare, damaged, Git failing, over the snapshot or Git metadata limits).
+* Prompt file: a single-link file owned by the caller, under `/tmp` and outside any repository; otherwise
+  `invalid_request`.
+* Answer: withheld (`invalid_response`, `reject: secret_in_output`) when it contains any value of 16 or more
+  characters from the profile's token file, the account e-mail excepted.
+
+**Known `agy-delegate` defects** (recorded 2026-12-10). The three findings (unsupported repository states read as plain
+directories, unscanned research answers, unrestricted `--prompt-file`) were reproduced with a stand-in worker and are
+fixed in this source; `tests/test_agy_delegate_boundaries.py` covers them. An installed copy has the fix only after
+`diff` against the source shows none. Adding workspaces to the allowlist remains the owner's decision. Limits:
+
+* The token scan is a literal substring match. An encoded, split or partial token passes it. The token is still mounted
+  in the sandbox behind an exact-path `read_file` deny; whether AGY can be led around that deny is unverified.
+* Any file you own under `/tmp` outside a repository is accepted as a prompt, including other programs' scratch files.
+* The repository top level that serves as the allowlist key is not rechecked against forbidden roots. Only the
+  requested directory, which is checked, is exported.
+* A stray `.git` in any parent of a prompt file refuses it; `/tmp` is world-writable.
+* `--verify-run` against an unsupported repository reports `error: SnapshotError` instead of its checks.
 
 **AGY.** The installer deploys `~/GEMINI.md`, the role files and the shared policies. By hand, per profile
 (`~/.gemini/antigravity-cli/settings.json` for AGY00, `<profile home>/.gemini/antigravity-cli/settings.json` for

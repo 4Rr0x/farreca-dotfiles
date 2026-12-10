@@ -625,7 +625,7 @@ def _git(workspace: Path, deadline: float, *argv: str, ok: tuple[int, ...] = (0,
 
 
 class NotEligible(Exception):
-    """The work tree cannot be proven to own the repository git reports: use the strict non-git path."""
+    """The work tree cannot be proven to own the repository git reports: the workspace is refused."""
 
 
 GIT_META_MAX_ENTRIES = 300_000
@@ -688,27 +688,22 @@ class BadRevision(SnapshotError):
 
 
 def git_snapshot(workspace: Path, deadline: float, cleanup: list[Any], authorize: Any = None, *,
-                 revision: str | None = None, dest_dir: Path | None = None, keep_exec: bool = False) -> tuple[Path, str, int] | None:
+                 revision: str | None = None, dest_dir: Path | None = None, keep_exec: bool = False) -> tuple[Path, str, int]:
     """Materialize regular files of the committed HEAD tree (or the verified commit `revision`) into a private dir.
 
     `dest_dir` (new, created 0700) replaces the private /tmp dir; `keep_exec` keeps the 100755 bit as 0700.
 
-    Returns None when `workspace` is not inside a git work tree or cannot be proven to own its repository.
-    Raises SnapshotError once eligibility has passed and anything then fails.
+    Raises SnapshotError for everything that cannot be exported from a commit (not a git work tree, no commits, partial
+    clone, alternates, submodule or separate git dir, bare, damaged). A live directory is never handed over instead.
     """
-    try:
-        head = _git(workspace, deadline, "rev-parse", "--is-inside-work-tree", "--show-toplevel", "--show-prefix", "HEAD")
-    except SnapshotTimeout:
-        raise
-    except SnapshotError:
-        return None  # not a (usable) work tree: caller applies the strict non-git checks
+    head = _git(workspace, deadline, "rev-parse", "--is-inside-work-tree", "--show-toplevel", "--show-prefix", "HEAD")
     lines = head.decode("utf-8", "replace").split("\n")
     if len(lines) != 5 or lines[0] != "true" or not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", lines[3]):
-        return None
+        raise SnapshotError("unsupported repository state")
     toplevel, prefix, sha = lines[1], lines[2], lines[3]
     RUN["head_revision"] = sha
     try:
-        # Eligibility: any failure here means "behave like a non-git directory" (strict checks, no git object reads).
+        # Eligibility: any failure here refuses the workspace before any git object is read.
         if (Path(toplevel) / prefix).resolve() != workspace.resolve():
             raise NotEligible("work tree mismatch")
         ids = _git(workspace, deadline, "rev-parse", "--path-format=absolute", "--absolute-git-dir", "--git-common-dir")
@@ -721,7 +716,7 @@ def git_snapshot(workspace: Path, deadline: float, cleanup: list[Any], authorize
     except (NotEligible, SnapshotError, OSError, ValueError) as exc:
         if isinstance(exc, SnapshotTimeout):
             raise
-        return None
+        raise SnapshotError("unsupported repository state") from None
     if authorize is not None:
         authorize(str(Path(toplevel).resolve()))  # A3: the repo top-level is the key; nothing is exported before this
     if revision is not None:  # I3: the object must be a commit whose id is exactly the requested one
@@ -835,6 +830,21 @@ def workspace_inventory(root: Path, sha: str | None, snapshot: bool, excluded: i
         note += f"\ntruncated: {len(files) - shown} more files"
     return note, {"snapshot_revision": sha, "uncommitted_changes_excluded": snapshot,
                   "files": len(files), "inventory_truncated": shown < len(files), "config_excluded": excluded}
+
+
+def in_repository(path: Path) -> bool:
+    """Filesystem-only: `path` or a parent holds a `.git` entry or is laid out as a bare repository."""
+    return any(os.path.lexists(d / ".git") or
+               ((d / "HEAD").is_file() and (d / "objects").is_dir() and (d / "refs").is_dir())
+               for d in (path, *path.parents))
+
+
+def prompt_in_scope(fd: int, st: os.stat_result) -> bool:
+    """A live prompt leaves the machine, so it must be the caller's own scratch file: owned, single-link, under /tmp and
+    outside any repository (uncommitted files). Judged on the opened file, so parent symlinks cannot redirect it."""
+    real = Path(os.readlink(f"/proc/self/fd/{fd}"))
+    return (st.st_uid == os.getuid() and st.st_nlink == 1 and Path("/tmp") in real.parents
+            and not in_repository(real.parent))
 
 
 def live_profile_ready(worker: str, role: str, model: str) -> tuple[Path | None, str | None]:
@@ -1255,7 +1265,9 @@ def _main(argv: list[str] | None, cleanup: list[Any], on_interrupt: list[Any]) -
     if args.role in IMPLEMENT_ROLES or args.contract_file:  # implementer roles and contracts belong to --mode write only
         return fail(args, start, started, eid, "invalid_request")
     snapshot = None
-    if args.live and valid_workspace(args.workspace, live=True, content=False):
+    if args.live:
+        if not valid_workspace(args.workspace, live=True, content=False):
+            return fail(args, start, started, eid, "invalid_workspace")
         try:
             table = load_allowlist()
         except AllowlistMissing:
@@ -1272,8 +1284,6 @@ def _main(argv: list[str] | None, cleanup: list[Any], on_interrupt: list[Any]) -
         cleanup.append(lambda: [signal.signal(sig, handler) for sig, handler in previous.items()])
         try:
             snapshot = git_snapshot(Path(args.workspace), start + args.timeout, cleanup, authorize)
-            if snapshot is None:
-                authorize(str(Path(args.workspace).resolve()))
         except Unauthorized:
             return fail(args, start, started, eid, "invalid_workspace")
         except SnapshotTimeout:
@@ -1304,7 +1314,7 @@ def _main(argv: list[str] | None, cleanup: list[Any], on_interrupt: list[Any]) -
         prompt_path = Path(args.prompt_file)
         fd = os.open(prompt_path, os.O_RDONLY | os.O_NONBLOCK | getattr(os, "O_NOFOLLOW", 0))
         st = os.fstat(fd)
-        if not stat.S_ISREG(st.st_mode) or st.st_size > MAX_PROMPT:
+        if not stat.S_ISREG(st.st_mode) or st.st_size > MAX_PROMPT or (args.live and not prompt_in_scope(fd, st)):
             os.close(fd)
             return fail(args, start, started, eid, "invalid_request")
         with os.fdopen(fd, "rb") as prompt_fh:
@@ -1335,6 +1345,12 @@ def _main(argv: list[str] | None, cleanup: list[Any], on_interrupt: list[Any]) -
             cleanup.append(lambda: os.close(agent_fd))
         except ContainmentError:
             return fail(args, start, started, eid, "containment_error")
+    if args.live:
+        # Read before the launch: a refresh that replaces the file would hide the value mounted in the sandbox.
+        # The account e-mail also sits in this file and may be quoted legitimately.
+        secrets = secret_values(token, "id_token_email")
+        if not secrets:
+            return fail(args, start, started, eid, "containment_error")
     if time.monotonic() - start >= args.timeout:
         return fail(args, start, started, eid, "timeout", 124)
     remaining = args.timeout - (time.monotonic() - start)
@@ -1362,6 +1378,9 @@ def _main(argv: list[str] | None, cleanup: list[Any], on_interrupt: list[Any]) -
         event = new_event(args, started, eid, outcome, error, int((time.monotonic() - start) * 1000))
         failure_result = {"status": "error", "workspace": ws_info} if ws_info else None
         return emit(event, 124 if error == "timeout" else 122 if error == "output_limit" else 1, failure_result)
+    if args.live and any(s in response.encode("utf-8", "replace") for s in secrets + secret_values(token, "id_token_email")):
+        event = new_event(args, started, eid, "failure", "invalid_response", int((time.monotonic() - start) * 1000))
+        return emit(event, 1, {"status": "error", "reject": "secret_in_output", "workspace": ws_info})
     event = new_event(args, started, eid, "success", None, int((time.monotonic() - start) * 1000))
     if args.live and live_tokens:
         event["tokens"] = live_tokens
@@ -1670,10 +1689,13 @@ def git_apply(tree: Path, patch: bytes, *flags: str, deadline: float | None = No
     return done.returncode == 0
 
 
-def secret_values(token: Path) -> list[bytes]:
-    """Every long string in the profile's token file: none may appear in a returned patch or summary."""
+def secret_values(token: Path, skip: str | None = None) -> list[bytes]:
+    """Every long string in the profile's token file, except under the top-level `skip` key: none may appear in a
+    returned patch, summary or answer."""
     try:
         data = json.loads(token.read_text(encoding="utf-8"))
+        if skip is not None and isinstance(data, dict):
+            data.pop(skip, None)
     except (OSError, ValueError):
         return []
     found: list[bytes] = []
@@ -1845,8 +1867,6 @@ def implement(args: argparse.Namespace, start: float, started: str, eid: str, cl
         return fail(args, start, started, eid, "invalid_request")
     except SnapshotError:
         return fail(args, start, started, eid, "invalid_workspace")
-    if snapshot is None:
-        return fail(args, start, started, eid, "invalid_workspace")  # not a provable git work tree: no base to export
     if RUN.get("head_revision") != contract["base_revision"]:
         return fail(args, start, started, eid, "invalid_request")  # stale base: HEAD moved since the contract was written
     base, work, test = root / "base", root / "work", root / "test"

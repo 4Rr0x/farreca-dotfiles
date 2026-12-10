@@ -78,10 +78,17 @@ class Base(unittest.TestCase):
         self.ws = self.tmp / "ws"
         self.ws.mkdir()
         (self.ws / "a.txt").write_text("hello\n")
+        self.commit(self.ws)
         self.repin()
+        (self.tmp / "token").write_text(json.dumps({"token": {"access_token": "synthetic-access-" + "a" * 32}}))
         self.mod.update(WORKSPACES_FILE=self.allow, BWRAP="/usr/bin/true",
                         live_profile_ready=lambda w, r, m: (self.tmp / "token", None))
         self.write_allow([{"path": str(self.ws), "modes": ["research"]}])
+
+    def commit(self, repo):
+        env = {"PATH": "/usr/bin", "HOME": "/nonexistent", "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1"}
+        for argv in (["init", "-q"], ["add", "-A"], ["-c", "user.name=t", "-c", "user.email=t@e.invalid", "commit", "-qm", "i"]):
+            subprocess.run(["/usr/bin/git", *argv], cwd=repo, env=env, check=True, capture_output=True)
 
     def repin(self):
         self.mod["AGY"] = str(self.agy)
@@ -394,9 +401,12 @@ class EndToEnd(Base):
         self.fake_sandbox(stream(read_step()))
         other = self.tmp / "ws-other"      # shares a string prefix with the authorized entry
         other.mkdir()
-        nested = self.ws / "nested"        # child of an authorized entry (non-git: no parent matching)
+        (other / "c.txt").write_text("x")
+        self.commit(other)
+        nested = self.ws / "nested"        # its own repository below an authorized entry: no parent matching
         nested.mkdir()
         (nested / "b.txt").write_text("x")
+        self.commit(nested)
         link = self.tmp / "ws-link"
         link.symlink_to(self.ws)
         for label, ws, expect in (("prefix-only", other, "invalid_workspace"), ("child dir", nested, "invalid_workspace"),
@@ -413,12 +423,10 @@ class EndToEnd(Base):
 
     def test_git_toplevel_is_the_allowlist_key(self):
         self.fake_sandbox(stream(read_step()))
-        env = {"PATH": "/usr/bin", "HOME": "/nonexistent", "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1"}
         repo = self.tmp / "repo"
         (repo / "sub").mkdir(parents=True)
         (repo / "sub/f.txt").write_text("x\n")
-        for argv in (["init", "-q"], ["add", "-A"], ["-c", "user.name=t", "-c", "user.email=t@e.invalid", "commit", "-qm", "i"]):
-            subprocess.run(["/usr/bin/git", *argv], cwd=repo, env=env, check=True, capture_output=True)
+        self.commit(repo)
         self.write_allow([{"path": str(repo), "modes": ["research"]}])
         self.assertIsNone(self.run_main(repo / "sub")[1]["event"]["failure_class"])  # subdir of an authorized top-level
         self.assertEqual(self.records()[-1]["workspace_authorization"]["key"], str(repo))
