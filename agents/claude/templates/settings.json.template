@@ -1,4 +1,5 @@
 {
+  "cleanupPeriodDays": 90,
   "env": {
     "DO_NOT_TRACK": "1",
     "DISABLE_ERROR_REPORTING": "1",
