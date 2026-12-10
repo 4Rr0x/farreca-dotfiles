@@ -30,7 +30,6 @@ LOCK = ".agent-sync.lock"
 CLEAN_STAGE = [MARKER, LOCK, FINAL_NAME]
 GEMINI = ".gemini/config/mcp_config.json"
 AGY01 = ".local/share/agy01-profile/home/.gemini/config/mcp_config.json"
-AGY02 = ".local/share/agy02-profile/home/.gemini/config/mcp_config.json"
 RUNTIME = ".gemini/antigravity-cli/settings.json"
 MANIFEST = ".config/agent-quality/dotfiles_manifest.json"
 CODEX = ".codex/config.toml"
@@ -72,9 +71,9 @@ AGY_DEPLOYED = [
     for source, destination, mode, template, platform in installer.BASE_ARTIFACTS
     if platform in ("agy", "shared") and destination.startswith((".gemini/config/", ".config/agent-quality/"))
 ]
-AGY_PROFILE_HOMES = {name: f".local/share/{name}-profile/home" for name in ("agy01", "agy02")}
-AGY_CLASSES = {"agy00": "hydrogen-only", "agy01": "hydrogen-only", "agy02": "full-gemini-4"}
-AGY_WRAPPERS = ("agy01", "agy02-role", "agy02-swarm")
+AGY_PROFILE_HOMES = {"agy01": ".local/share/agy01-profile/home"}
+AGY_CLASSES = {"agy00": "hydrogen-only", "agy01": "full-gemini-4"}
+AGY_WRAPPERS = ("agy01", "agy01-role", "agy01-swarm")
 
 
 def write_wrappers(home: Path) -> None:
@@ -86,7 +85,7 @@ def write_wrappers(home: Path) -> None:
 
 
 def build_agy(home: Path, deploy: str | None = None) -> None:
-    """The one builder of three complete AGY profiles; agy01/agy02 come from the real linker."""
+    """The one builder of two complete AGY profiles; agy01 comes from the real linker."""
     for source, destination, mode, template in AGY_DEPLOYED:
         path = home / destination
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -102,6 +101,8 @@ def build_agy(home: Path, deploy: str | None = None) -> None:
     for name, relative in AGY_PROFILE_HOMES.items():
         linker.configure_profile(real_home=home, profile_home=home / relative, account_id=name,
                                  account_class=AGY_CLASSES[name], default_model=None, apply=True)
+        # The linker leaves mcp_config.json empty (native-first); this canonical model registers Serena in every AGY profile.
+        (home / relative / GEMINI).write_text(json.dumps({"mcpServers": {"serena": SERENA}}) + "\n")
         if deploy:  # a home copied from elsewhere keeps its links and skills.json rendered for that root
             profile = home / relative
             for link in [p for p in profile.rglob("*") if p.is_symlink()]:
@@ -387,7 +388,7 @@ class GenerationTests(Fixture):
         self.put(CODEX, f'api_key="{secret}"\n[mcp_servers.{secret}-serena]\nurl="https://u:{secret}@h"\n')
         self.put(RUNTIME, {"model": secret})
         self.put(".codex/AGENTS.md", secret)
-        self.put(AGY02, "{" + secret)
+        self.put(AGY01, "{" + secret)
         _, _, stage = self.reconcile_ok(2)
         outcome = self.cli(self.arguments(stage=stage))
         blob = b"".join(data for _, data in published(stage / FINAL_NAME).values()).decode()
@@ -903,7 +904,7 @@ class PinnedInputTests(Fixture):
             (agy, "{"),
             (codex, "model = 'x'\n"),
             (codex, "[mcp_servers.serena]\ncommand = 1\n"),
-            (codex, "[mcp_servers.serena]\ncommand = 'serena'\nenabled = false\n"),
+            (codex, "[mcp_servers.serena]\ncommand = 'serena'\nenabled = 0\n"),  # a disabled canonical entry is valid; a non-boolean flag is not
             (codex, "mcp_servers = 'serena'\n"),
             (codex, "mcp_servers = {"),
             ("skills/solution_to_skill/SKILL.md", b"\xff\xfe"),
@@ -965,7 +966,7 @@ class HostPolicyTests(Fixture):
 
     def test_each_disabled_target_is_expected_by_resolver_and_report(self) -> None:
         expected = {
-            "codex": {("codex", "registration-violates-host-policy")},
+            "codex": set(),  # the shipped Codex registration is disabled, which is what the policy asks for
             "claude": set(),
             "gemini": {("host-policy", "host-policy-conflicts-mandatory-agy-profiles"),
                        *((name, "registration-violates-host-policy") for name in AGY_CLASSES)},
@@ -995,6 +996,10 @@ class HostPolicyTests(Fixture):
         self.assertEqual(self.findings(self.run_disabled(2)),
                          {("codex", "registration-invalid-entry")})
 
+    def test_enabled_codex_registration_violates_a_codex_disable_policy(self) -> None:
+        self.put(CODEX, codex_template().replace("enabled = false\n", "enabled = true\n", 1))
+        self.assertEqual(self.findings(self.run_disabled(2)), {("codex", "registration-violates-host-policy")})
+
     def test_enabled_candidate_on_a_disabled_claude_target_violates_the_policy(self) -> None:
         for relative, name in ((CLAUDE, "claude"), (CLAUDE_MCP, "claude-mcp")):
             with self.subTest(name):
@@ -1007,7 +1012,7 @@ class HostPolicyTests(Fixture):
                 self.assertEqual(self.findings(self.run_disabled(0, "claude")), set())
 
     def test_gemini_disable_cannot_relax_any_agy_static_check(self) -> None:
-        for relative in (GEMINI, AGY01, AGY02):
+        for relative in (GEMINI, AGY01):
             self.put(relative, {"mcpServers": {}})
         report = self.run_disabled(2, "gemini")
         self.assertEqual({row["static"]["status"] for row in report["agy_profiles"]}, {"FAIL"})

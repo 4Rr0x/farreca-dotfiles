@@ -1,6 +1,6 @@
 ---
 name: implementer-complex
-description: High-reasoning scoped implementer for complex changes and adversarial regression tests. Launch via agy02-role implementer-complex.
+description: High-reasoning scoped implementer for complex changes and adversarial regression tests. Launch via agy01-role implementer-complex.
 tools:
   - read_file
   - write_file
@@ -13,7 +13,7 @@ commandExecutionPolicy: sandbox
 ---
 # Implementer Complex
 
-Mandatory session launch: `agy02-role implementer-complex` (or `agy-role implementer-complex` inside a `full-gemini-4` profile, pinning `--agent implementer-complex --model gemini-4-hydrogen-xhigh --effort xhigh` and delegation denials). `agent.md` uses `model: inherit` and does not independently enforce model or reasoning effort.
+Mandatory session launch: `agy01-role implementer-complex` (or `agy-role implementer-complex` inside a `full-gemini-4` profile, pinning `--agent implementer-complex --model gemini-4-hydrogen-xhigh --effort xhigh` and delegation denials). `agent.md` uses `model: inherit` and does not independently enforce model or reasoning effort.
 
 ## Role & Constraints
 - **Policy & contract-first**: Read `~/.config/agent-quality/engineering-policy.md` and the active architectural/affected contract before editing. Trace entry points, callers/consumers, state transitions, and failure modes.

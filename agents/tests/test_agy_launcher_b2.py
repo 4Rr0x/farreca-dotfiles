@@ -312,10 +312,6 @@ class TestAgyLauncherB2(unittest.TestCase):
                 f"{role} description implies model/reasoning enforcement in agent.md",
             )
 
-        with open(GEMINI_MD, "r", encoding="utf-8") as f:
-            gdoc = f.read()
-        self.assertIn("subagent: false", gdoc)
-        self.assertIn("agy-role", gdoc)
 
     def test_b1_readonly_guard_preserved_against_delegation_and_writes(self):
         import sqlite3

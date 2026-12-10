@@ -97,11 +97,6 @@
       "kind": "agy"
     },
     {
-      "id": "agy02",
-      "path": ".local/share/agy02-profile/home/.gemini/config/mcp_config.json",
-      "kind": "agy"
-    },
-    {
       "id": "claude-mcp",
       "path": ".claude.json",
       "kind": "claude-mcp",
@@ -118,12 +113,6 @@
       "path": ".local/share/agy01-profile/home/.gemini/antigravity-cli/settings.json",
       "kind": "agy-settings",
       "scope": "agy01"
-    },
-    {
-      "id": "agy02-runtime",
-      "path": ".local/share/agy02-profile/home/.gemini/antigravity-cli/settings.json",
-      "kind": "agy-settings",
-      "scope": "agy02"
     }
   ]
 }

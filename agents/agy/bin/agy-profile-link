@@ -204,38 +204,15 @@ def configure_profile(
             _backup(profile_json_path, backup_root, profile_home)
             _atomic_write_json(profile_json_path, desired_profile, 0o644)
 
-    # 5. Per-account MCP config: initialize Serena entry while preserving unrelated servers
+    # 5. Per-account MCP config: native-first AGY registers no MCP servers (Serena is opt-in per project through
+    #    .agents/mcp_config.json). Create an empty file when absent; never read, merge or rewrite an existing one.
     mcp_path = cfg_dir / "mcp_config.json"
-    serena_entry = {
-        "command": "serena",
-        "args": ["start-mcp-server", "--context=agent", "--project-from-cwd"],
-    }
-    existing_mcp: dict = {}
     if mcp_path.is_file():
-        raw_mcp = mcp_path.read_text(encoding="utf-8").strip()
-        if raw_mcp:
-            parsed_mcp = json.loads(raw_mcp)
-            if not isinstance(parsed_mcp, dict):
-                raise RuntimeError(f"Malformed mcp_config.json (not a JSON object): {mcp_path}")
-            existing_mcp = parsed_mcp
-    servers = existing_mcp.get("mcpServers")
-    if servers is None:
-        servers = {}
-    if not isinstance(servers, dict):
-        raise RuntimeError(f"Invalid mcpServers in {mcp_path}")
-    if servers.get("serena") == serena_entry:
-        actions.append({"path": str(mcp_path), "action": "SKIP", "detail": "serena configured"})
-    elif "serena" in servers:
-        raise RuntimeError(f"Conflicting serena MCP entry in {mcp_path}; refusing to overwrite")
+        actions.append({"path": str(mcp_path), "action": "SKIP", "detail": "existing, untouched"})
     else:
-        updated_mcp = dict(existing_mcp)
-        updated_servers = dict(servers)
-        updated_servers["serena"] = serena_entry
-        updated_mcp["mcpServers"] = updated_servers
-        actions.append({"path": str(mcp_path), "action": "WRITE", "detail": "init serena MCP"})
+        actions.append({"path": str(mcp_path), "action": "WRITE", "detail": "empty mcpServers"})
         if apply:
-            _backup(mcp_path, backup_root, profile_home)
-            _atomic_write_json(mcp_path, updated_mcp, 0o644)
+            _atomic_write_json(mcp_path, {"mcpServers": {}}, 0o644)
 
     # 6. Per-account settings.json: set default model while preserving existing preferences & workspaces
     settings_path = profile_home / ".gemini" / "antigravity-cli" / "settings.json"

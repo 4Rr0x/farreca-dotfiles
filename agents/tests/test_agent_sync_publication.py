@@ -650,10 +650,10 @@ class InputRevalidationTests(SeamCase):
         self.check(path.unlink, lambda: path.write_bytes(data))
 
     # Every way a directory is an observed value: the three probes, and a directory where a file belongs.
-    PROBED = (".gemini/config", ".local/share/agy01-profile/home", ".local/share/agy02-profile/home")
+    PROBED = (".gemini/config", ".local/share/agy01-profile/home")
 
     def misplaced(self) -> tuple:
-        paths = (".local/bin/agy01", ".local/share/agy02-profile/home/.config/agent-quality/tools",
+        paths = (".local/bin/agy01", ".local/share/agy01-profile/home/.config/agent-quality/tools",
                  ".config/agent-quality/failure-patterns.md")
         for relative in paths:
             path = self.home / relative
@@ -735,9 +735,9 @@ class InputRevalidationTests(SeamCase):
         self.assertEqual(observe(st_size=1, st_mtime_ns=1, st_nlink=99), plain)
 
     def test_every_kind_of_agy_change(self) -> None:
-        wrapper = self.home / ".local/bin/agy02-role"
+        wrapper = self.home / ".local/bin/agy01-role"
         managed = self.home / ".gemini/config/hooks/readonly_guard.py"
-        link = self.home / ".local/share/agy02-profile/home/.gemini/config/hooks"
+        link = self.home / ".local/share/agy01-profile/home/.gemini/config/hooks"
         target = os.readlink(link)
 
         def relink(value):

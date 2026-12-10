@@ -15,51 +15,52 @@ agents/
 │   └── engineering-policy.md      # Risk-adaptive quality & testing standards
 ├── shared/                        # Shared hierarchical instruction files
 │   ├── AGENTS.md                  # Global root instructions (graphify + safe rollback)
-│   └── GEMINI.md                  # Global AGY instructions
+│   └── GEMINI.md                  # Working agreement for AGY (native /swarm, /model, built-in subagents)
 ├── claude/                        # Claude Code portable configuration
-│   ├── CLAUDE.md                  # Global Claude Code rules & subagent routing
-│   ├── agents/                    # Custom agent definitions
-│   │   ├── auditor.md             # Opus security & spec compliance auditor
-│   │   ├── implementer.md         # Sonnet scoped implementation & red/green testing
-│   │   ├── orchestrator.md        # Sonnet task decomposition & coordination
-│   │   └── researcher.md          # Haiku fast read-only investigation
-│   ├── hooks/                     # PreToolUse and TaskCompleted security hooks
-│   │   ├── opus_gate.py           # Interactive gate requiring approval before Opus subagent
-│   │   ├── serena_guard.py        # Fail-closed guard blocking unsafe Serena file/symbol mutations
-│   │   └── evidence_hook.py       # Advisory pre-audit evidence validation
+│   ├── CLAUDE.md                  # Working agreement (native-first: direct work, discretionary subagents)
+│   ├── agents/                    # Custom agent definitions (the rest are native subagents)
+│   │   ├── researcher.md          # Haiku read-only lookup
+│   │   └── reviewer.md            # Sonnet independent read-only review, when the risk warrants it
+│   ├── skills/
+│   │   └── agy-delegation/SKILL.md # On-demand AGY delegation procedure (explicit owner request only)
+│   ├── hooks/
+│   │   └── telemetry_hook.py      # Passive telemetry (the only registered hook)
 │   ├── scripts/
 │   │   └── statusline.sh          # Status line displaying CWD, git branch, and status
 │   └── templates/
 │       └── settings.json.template # Nonsecret template for ~/.claude/settings.json
 ├── codex/                         # Codex portable configuration
-│   ├── AGENTS.md                  # Global Codex rules (Sol -> Luna -> Astra hierarchy)
+│   ├── AGENTS.md                  # Working agreement (native-first; Astra and AGY on explicit request only)
 │   ├── agents/
-│   │   ├── luna_implementer.toml  # Luna scoped implementer configuration
+│   │   ├── luna_implementer.toml  # Luna scoped implementer (installed, not required)
 │   │   └── astra_auditor.toml     # Astra read-only auditor (explicit user request only)
-│   ├── hooks/
-│   │   └── serena_remind_advisory.py # Converts serena remind deny into advisory context
+│   ├── skills/
+│   │   └── agy-delegation/SKILL.md # On-demand AGY delegation procedure (explicit owner request only)
 │   ├── profiles/                  # `codex --profile X` layers, deployed to ~/.codex/ (0600)
 │   │   ├── cao_developer.config.toml
 │   │   └── cao_supervisor.config.toml
 │   ├── rules/
-│   │   └── default.rules.template # Consolidated 25 allow rules
+│   │   └── default.rules.template # 11 allow, 26 prompt, 1 forbidden (launchers and destructive git ask the owner)
 │   └── templates/
 │       ├── config.toml.template   # Nonsecret template for ~/.codex/config.toml
-│       └── hooks.json.template    # Hook event registrations for Codex
-├── agy/                           # AGY Hydrogen-only portable configuration
-│   ├── agents/                    # Custom AGY role definitions (subagent: false)
-│   │   ├── researcher/agent.md
-│   │   ├── implementer-lite/agent.md
-│   │   ├── implementer/agent.md
-│   │   ├── planner/agent.md
-│   │   └── reviewer/agent.md
+│       └── hooks.json.template    # Hook registrations for Codex (graphify check only)
+├── agy/                           # AGY portable configuration (two accounts; role layer kept, unreferenced)
+│   ├── agents/<role>/agent.md     # 13 role definitions for the unreferenced role layer; Argon roles retired
 │   ├── bin/
-│   │   └── agy-role               # Deterministic fail-closed role launcher
+│   │   ├── agy-role               # Deterministic fail-closed role launcher
+│   │   ├── agy-swarm              # Swarm launcher
+│   │   └── agy-profile-link       # Links a second-account profile to the shared configuration
+│   ├── delegate/                  # `agy-delegate`: contained delegation from Claude Code or Codex
+│   │   ├── agy-delegate           # Wrapper; pins the AGY binary and its agent files by hash
+│   │   ├── live-network.py
+│   │   ├── agents/                # Pinned research and implement agent definitions
+│   │   └── REVALIDATE.md          # What to do after an AGY update
 │   ├── hooks/
 │   │   ├── hooks.json             # AGY PreToolUse hook registrations
-│   │   └── readonly_guard.py      # Landlock/seccomp read-only enforcement guard
+│   │   ├── readonly_guard.py      # Landlock/seccomp read-only enforcement guard
+│   │   └── telemetry_hook.py      # Passive telemetry
 │   └── templates/
-│       └── mcp_config.json.template # Portable Serena MCP entry template
+│       └── mcp_config.json.template # Serena MCP entry: reference for opting in, never deployed as mcp_config.json
 ├── skills/                        # Canonical cross-agent reusable skills
 │   ├── registry.json              # Declarative skill scope & eligibility registry
 │   ├── cpp98_42_school/SKILL.md   # Strict ISO C++98 and 42 School subject constraints
@@ -75,7 +76,9 @@ agents/
     ├── test_agy_launcher_b2.py    # B2 launcher & delegation regression suite
     ├── test_agy_readonly.py       # B1 read-only enforcement regression suite
     ├── test_agy_role.sh           # Role launcher & guard integration checks
-    └── test_agy_rollback.py       # Scoped rollback fixture tests
+    ├── test_agy_rollback.py       # Scoped rollback fixture tests
+    ├── test_agy_delegate_*.py     # Delegate wrapper suites (fixtures/agy-delegate/), no real AGY
+    └── ...                        # Also Agent Sync, swarm, multimodel, settings and telemetry suites
 ```
 
 ---
@@ -180,14 +183,13 @@ use whatever is at the final name.
 
 #### The three AGY profiles
 
-AGY00, AGY01 and AGY02 are all mandatory. No profile is optional and no host policy relaxes its
+AGY00 and AGY01 are both mandatory. No profile is optional and no host policy relaxes its
 static checks. One validator runs over this table (classes: `shared/GEMINI.md` section 1):
 
 | Profile | Home under the observed home | Class | Entry wrappers in `.local/bin/` |
 |---|---|---|---|
 | `agy00` | `.` | `hydrogen-only` | none |
-| `agy01` | `.local/share/agy01-profile/home` | `hydrogen-only` | `agy01` |
-| `agy02` | `.local/share/agy02-profile/home` | `full-gemini-4` | `agy02-role`, `agy02-swarm` |
+| `agy01` | `.local/share/agy01-profile/home` | `full-gemini-4` | `agy01`, `agy01-role`, `agy01-swarm` |
 
 `static` is `PASS` or `FAIL` with stable failure codes; each code is also a finding. It checks:
 
@@ -261,7 +263,7 @@ targets (engineering policy, Codex `AGENTS.md`, Claude settings template) and th
   `manifest-entry-missing`.
 * Actionable: any owned state other than `matching`; unresolved ownership; a manifest that is not
   `ok`; any input state other than `ok` or `missing`; a missing required profile (Codex, AGY00,
-  AGY01, AGY02); a required profile not `matching`; `divergent`, `unexpected-provider` or
+  AGY01); a required profile not `matching`; `divergent`, `unexpected-provider` or
   `invalid-entry` anywhere; any AGY static failure, host-policy finding or scope finding. Claude
   `missing`/`absent` is not actionable.
 * `.claude.json` project-level servers are excluded and only counted. A renamed wrapper that never
@@ -331,16 +333,17 @@ To deploy configurations to `$HOME`:
 - Executable permissions (`755`) are preserved on hook scripts and recovery tools.
 
 ### 3.3 AGY-Scoped Installation & Ownership Model
-To deploy only the AGY Hydrogen-only environment and its explicitly identified shared dependencies without touching or failing on unrelated Claude Code or Codex artifacts:
+To deploy only the AGY environment and its explicitly identified shared dependencies without touching or failing on unrelated Claude Code or Codex artifacts:
 ```bash
-./agents/install_agents.sh --scope agy          # Dry-run preview (36 managed targets)
+./agents/install_agents.sh --scope agy          # Dry-run preview (38 managed targets)
 ./agents/install_agents.sh --scope agy --apply  # Apply AGY + shared dependencies
 ```
 
-The installer distinguishes three configuration ownership classes in `~/.config/agent-quality/dotfiles_manifest.json`:
-1. **Immutable managed artifacts (`managed_immutable`)**: Hash-pinned files owned by dotfiles (`AGENTS.md`, `GEMINI.md`, policies, `guarded_rollback.py`, skills, `.gemini/config/agents/*`, `agy-role`, `readonly_guard.py`, `hooks.json`, `mcp_config.json.template`). Any local drift halts deployment closed.
-2. **Installer-initialized JSON entries (`installer_initialized_entry`)**: Active `~/.gemini/config/mcp_config.json` where only `mcpServers.serena` is managed and hash-tracked. Unrelated MCP servers, credentials, and top-level keys are preserved; conflicting `serena` definitions or malformed JSON fail closed.
-3. **AGY-owned mutable runtime state (`runtime_mutable_initialized_field`)**: `~/.gemini/antigravity-cli/settings.json` (not hash-pinned as a whole file). Fresh installs initialize `"model": "Gemini 4 Hydrogen (High)"` (`0600`), preserving authentication, preferences, and subsequent runtime Hydrogen model changes. Existing non-Hydrogen defaults are reported and preserved unless `--adopt` is explicitly passed. By contrast, `~/.gemini/config/bin/agy-role <role>` deterministically pins `--agent`, `--model`, and `--effort` on every role invocation regardless of `settings.json`.
+The installer distinguishes two configuration ownership classes in `~/.config/agent-quality/dotfiles_manifest.json`:
+1. **Immutable managed artifacts (`managed_immutable`)**: Hash-pinned files owned by dotfiles (`AGENTS.md`, `GEMINI.md`, policies, `guarded_rollback.py`, skills, `.gemini/config/agents/*`, `agy-role`, `readonly_guard.py`, `hooks.json`, `mcp_config.json.template`). Any local drift halts deployment closed. A live file that already equals the new source but carries a stale manifest pin is rebaselined without being rewritten or backed up.
+2. **AGY-owned mutable runtime state (`runtime_mutable_initialized_field`)**: `~/.gemini/antigravity-cli/settings.json` (not hash-pinned as a whole file). Fresh installs initialize `"model": "Gemini 4 Hydrogen (High)"` (`0600`), preserving authentication, preferences, and subsequent runtime Hydrogen model changes. Existing non-Hydrogen defaults are reported and preserved unless `--adopt` is explicitly passed. By contrast, `~/.gemini/config/bin/agy-role <role>` deterministically pins `--agent`, `--model`, and `--effort` on every role invocation regardless of `settings.json`.
+
+`~/.gemini/config/mcp_config.json` is **not** managed. Native-first AGY registers no MCP servers; the installer never creates, reads or merges it, and `agy-profile-link` only creates an empty `{"mcpServers": {}}` for a new profile. Serena is opt-in per project (`.agents/mcp_config.json`).
 
 ### 3.4 Sandboxed Testing
 To test the installer in a disposable temporary directory:
@@ -350,48 +353,136 @@ To test the installer in a disposable temporary directory:
 
 ### Not deployed by the installer
 
-The installer only places rendered `*.template` copies; it never writes `~/.claude/settings.json`,
-`~/.codex/config.toml` or `~/.claude.json`.
+The installer only places rendered `*.template` copies and the files in its table; it never writes
+`~/.claude/settings.json`, `~/.codex/config.toml`, `~/.codex/rules/default.rules`, `~/.codex/hooks.json`,
+`~/.claude.json`, an AGY `settings.json` or an AGY launcher wrapper. A new machine reaches the accepted
+native-first configuration with the by-hand steps below; the installer alone leaves the old defaults of those files.
 
-Apply by hand: because the installer does not write `~/.claude/settings.json`, on a new machine merge the whole
-template into it yourself, replacing `{{HOME}}`, including `env.DO_NOT_TRACK=1`, `permissions` and `hooks` (notably
-the `opus_gate.py` `PreToolUse` approval hook). The advisor-related keys below are only part of that merge:
-`advisorModel` `"opus"`; env `CLAUDE_CODE_ENABLE_EXPERIMENTAL_ADVISOR_TOOL=1` (needed because `DO_NOT_TRACK=1` stops
-the feature-flag fetch that enables the advisor; in Claude Code 2.1.332 it skips that `tengu_sage_compass2` flag check
-and also the advisor model-compatibility checks: whether the base model supports an advisor, the advisor's minimum
-rank, and that the advisor is at least as capable as the base model; `CLAUDE_CODE_DISABLE_ADVISOR_TOOL=1`, which turns
-the advisor off, and the provider check are still applied first; re-check after Claude Code updates); env
-`DISABLE_ERROR_REPORTING=1` (not redundant: `DO_NOT_TRACK` does not stop error reporting); and `forceLoginMethod`
-`"claudeai"` (at user level it only steers sign-in; it does NOT block API keys at runtime; managed settings block most such paths, but in 2.1.332 a saved `/login` Console key, or a shell-set `CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST` with an API key or auth token, still passed).
+**Claude Code.** Merge the whole `~/.claude/settings.json.template` into `~/.claude/settings.json`, replacing
+`{{HOME}}`. What it carries beyond the permission rules:
 
-Apply by hand: the Claude user-scope Serena MCP:
-`claude mcp add --scope user serena -- serena start-mcp-server --context=claude-code --project-from-cwd --enable-web-dashboard false`
+* `autoMode.soft_deny` holds the classifier rule "Launch Another Agent CLI". With the classifier and the task
+  instruction, that rule replaces the launcher `ask` rules (Option B). Do not add launcher ask rules back.
+  `autoMode.environment` ships as `$defaults` only: append your own trusted repositories, sensitive-data locations
+  and host notes locally. Those entries name private archives and collaborators' repositories, so they stay out of
+  this public repository.
+* `syncClaudeAiPlugins: false`. Plugins synchronized from claude.ai, and the MCP servers they bring, are not loaded.
+  Standalone synchronized skills (`syncClaudeAiSkills`) and Artifacts (`enableArtifact`) are separate switches and
+  stay unset, so both keep working. The owner tested it as a session override before it was made persistent.
+* `deniedMcpServers: serena`. Serena is opt-in per session or project, not a user-scope registration (the old
+  `claude mcp add --scope user serena` step is retired).
+* The advisor keys: `advisorModel` `"opus"`; env `CLAUDE_CODE_ENABLE_EXPERIMENTAL_ADVISOR_TOOL=1` (needed because
+  `DO_NOT_TRACK=1` stops the feature-flag fetch that enables the advisor; in Claude Code 2.1.332 it skips that
+  `tengu_sage_compass2` flag check and also the advisor model-compatibility checks; `CLAUDE_CODE_DISABLE_ADVISOR_TOOL=1`
+  and the provider check are still applied first; re-check after Claude Code updates); env `DISABLE_ERROR_REPORTING=1`
+  (not redundant: `DO_NOT_TRACK` does not stop error reporting); and `forceLoginMethod` `"claudeai"` (at user level it
+  only steers sign-in; it does NOT block API keys at runtime; managed settings block most such paths, but in 2.1.332
+  a saved `/login` Console key, or a shell-set `CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST` with an API key or auth token,
+  still passed).
+* env `GEMINI_API_KEY=""`: a stopgap that overrides an exported key inside Claude Code sessions. Remove it once the
+  key is confirmed revoked and gone from `~/.bashrc`.
+* The only registered hook is the passive telemetry hook. The Opus gate, Serena guard, evidence hook and AGY routing
+  reminder are retired and no longer shipped.
 
-Apply by hand: if `~/.codex/config.toml` still has `[profiles.cao_developer]` / `[profiles.cao_supervisor]`, back it up
-and delete both tables; otherwise `codex --profile` is rejected even with the new profile files installed.
+**Codex.** Merge `~/.codex/config.toml.template` into `~/.codex/config.toml` (keep the machine's own `[projects]`
+trust and `[hooks.state]` entries). It sets `approvals_reviewer = "user"` (you answer escalations; no reviewer model),
+defines Serena but off (`-c mcp_servers.serena.enabled=true` for one session), disables the ponytail plugin and
+exposes per-spawn model overrides. Copy `~/.codex/rules/default.rules.template` to `~/.codex/rules/default.rules`
+(11 allow, 26 prompt, 1 forbidden: `git commit --no-verify`) and `~/.codex/hooks.json.template` to
+`~/.codex/hooks.json` (graphify check only). A syntax error makes Codex drop every rules file, so check the copy with
+`codex execpolicy check --rules ~/.codex/rules/default.rules -- git push` (expect `prompt`). If
+`~/.codex/config.toml` still has `[profiles.cao_developer]` / `[profiles.cao_supervisor]`, back it up and delete both
+tables; otherwise `codex --profile` is rejected even with the new profile files installed.
+
+**AGY delegation.** The installer places the wrapper under `~/.local/share/agy-delegate-kit/m1m4r1/tools/agy-delegate/`
+but makes no `PATH` entry and no workspace allowlist. By hand:
+
+* `ln -s ~/.local/share/agy-delegate-kit/m1m4r1/tools/agy-delegate/agy-delegate ~/.local/bin/agy-delegate`
+  (the instructions and skills call that path).
+* `~/.config/agy-delegate/workspaces.json`: the owner's allowlist, specific to the machine; without it a live call
+  returns `invalid_workspace`.
+* Run `agy-delegate --self-check`. If the installed AGY differs from the pinned build, every live call fails closed
+  until `agy/delegate/REVALIDATE.md` has been followed.
+
+**Known `agy-delegate` defects: resolve before adding workspaces to the allowlist** (recorded 2026-12-10).
+
+1. Confirmed in code: a partial clone, a repository using alternates, or one with no commits is treated as a plain
+   directory, so uncommitted files can reach AGY, although the skills promise committed `HEAD` only.
+2. Inferred, not verified: research answers are not scanned for the AGY token, which is mounted in the sandbox
+   behind an exact-path deny. Write mode does scan.
+3. Inferred, not verified: `--prompt-file` is not limited by the workspace allowlist (32 KB cap), and the
+   repository top level is not rechecked against forbidden roots.
+
+**AGY.** The installer deploys `~/GEMINI.md`, the role files and the shared policies. By hand, per profile
+(`~/.gemini/antigravity-cli/settings.json` for AGY00, `<profile home>/.gemini/antigravity-cli/settings.json` for
+AGY01; both profiles use absolute paths, because AGY01 runs with `HOME` set to its profile directory):
+
+* `permissions.deny` in both: `read_file(<real home>/<p>)` for `.ssh`, `.gnupg`, `.aws`, `.bashrc`,
+  `.claude/.credentials.json`, `.codex/auth.json`, `.gemini/antigravity-cli/antigravity-oauth-token`, the AGY01
+  profile's copy of that token, `.config/gh/hosts.yml` and `.docker/config.json`; and
+  `write_file(<real home>/<p>)` for `.config/agy-delegate` and `.local/share/agy-delegate-kit`.
+* AGY01 only: `toolPermission: "proceed-in-sandbox"`, `enableTerminalSandbox: true` and `agentMode: "accept-edits"`.
+  `agentMode` matters: AGY 1.5.7 and later default to Auto mode, where a reviewer model approves an escape from the
+  sandbox and treats the owner's own request as consent. `accept-edits` makes `toolPermission` govern, so an escape
+  is a human prompt.
+* The `agy01` wrapper in `~/.local/bin` execs the real binary without `--dangerously-skip-permissions`
+  (Maestrum passes its own flags). Wrappers are machine-specific and not managed here.
+* `mcp_config.json` in both profiles is `{"mcpServers": {}}`. Serena is opt-in per project (`.agents/mcp_config.json`).
+* AGY00 is unchanged beyond the deny rules. Start AGY sessions in a project directory, not in `$HOME`: a sandboxed
+  session started in `$HOME` mounts the whole home read-write. The `commands` ask rules (ten local-destruction git
+  forms) are not shipped and stay inactive; there is no Graphify sandbox integration.
+
+**Orphans on an existing machine.** The installer never deletes. After an upgrade these live files are no longer
+managed, referenced or shipped; delete them when you choose (the installer ignores their stale manifest rows):
+`~/.claude/agents/{auditor,implementer,orchestrator}.md`,
+`~/.claude/hooks/{opus_gate,serena_guard,evidence_hook,agy_routing_reminder}.py`,
+`~/.codex/hooks/{serena_remind_advisory,agy_routing_reminder}.py`,
+`~/.gemini/config/agents/{architect-argon,auditor-argon}` and the `agy01-argon-exp` wrapper (the shipped Codex rules
+keep a `prompt` line for it, so Codex asks while the wrapper exists). The rest of the AGY role layer (`agy-role`, `agy-swarm`,
+the other role agents, `readonly_guard.py`, `agy01-role`, `agy01-swarm`, `agy01-orchestrator-*`) is deliberately
+still installed and no longer referenced by the instructions. Retire it after two weeks without a role launch;
+`readonly_guard.py` last, because Maestrum workers inherit its hook entry.
+
+**Agent Sync staging preview.** It still treats Serena in both AGY profiles as canonical. On the accepted
+configuration it therefore reports `mcp-serena-absent` and `registration-absent` for AGY00 and AGY01 and
+`manifest-entry-missing` for `gemini-serena-entry`. The Codex side matches: the canonical entry is defined but off, a disabled registration equal to it is correct, and an
+enabled copy of the same definition also reads as `matching` (a persistent opt-in is not drift; the comparison covers
+the definition, not the flag). Resolving the AGY side means changing that tool's model, which is an owner decision;
+the tests pin the current behaviour (`RealInstallerTests`).
 
 Excluded, nothing to apply: the local-directory marketplace `claude-code-playground-mods` and its
 plugin `blast-radius`. The plugin is disabled in the installed configuration (`enabled: false` since
 2026-11-28 00:02) and the marketplace is a path on one machine. Do not add or enable either from this
 repository. The exclusion awaits owner approval.
 
+### Upgrading and recovering an existing machine
+
+`./agents/install_agents.sh` (dry run) on a machine carrying the previous generation reports instructions, skills and
+role files `UP-TO-DATE` (a stale manifest pin is rebaselined without rewriting the file) and `UPDATE` for the four
+`*.template` copies and `agy-profile-link`; nothing conflicts. `--apply` backs up each replaced file to
+`~/.dotfiles-backup/<timestamp>/agents/`. To go back, restore those copies, or use `guarded_rollback.py` with the
+manifest (`~/.config/agent-quality/tools/guarded_rollback.py`, see `policies/rollback-policy.md`). Re-merging the
+by-hand files is a comparison first, never an overwrite.
+
 ---
 
 ## 4. Verification & Testing
 
-Run the automated regression test suites:
+Run every suite with one command (needs `bwrap`):
 ```bash
-./agents/tests/test_install_agents.sh
-python3 -m unittest agents/tests/test_agy_installer_b3.py agents/tests/test_agy_launcher_b2.py agents/tests/test_agy_readonly.py
-python3 agents/tests/test_agy_rollback.py
-./agents/tests/test_agy_role.sh
+./agents/tests/run-offline.sh
 ```
+It has no network, mounts the filesystem read-only apart from `/tmp`, and replaces `agy`, `codex`, `claude` and
+`opencode` with stubs, so no suite can start a real agent or call a model. AGY role discovery is therefore checked
+only against a stub. Running a suite directly does not give those guarantees: `test_agy_installer_b3.py` runs the `agy`
+found on `PATH`, and `test_agent_sync_publication.py` snapshots all of `$HOME`.
+
 This verifies:
 1. Dry-run safety (zero file writes).
-2. Complete artifact deployment (56 global artifacts in `--scope global`; 36 AGY + shared targets in `--scope agy`).
+2. Complete artifact deployment (54 global artifacts in `--scope global`; 38 AGY + shared targets in `--scope agy`).
 3. Correct executable permissions (`755` on scripts/hooks, `600` on AGY `settings.json`).
 4. Template rendering (no residual `{{HOME}}` placeholders).
-5. Idempotent re-runs (zero clobbering, runtime settings and unrelated MCP servers preserved).
+5. Idempotent re-runs (zero clobbering, runtime settings preserved, `mcp_config.json` never touched, retired artifacts never redeployed).
 6. Anti-clobber protection with verified pre-change backups and scoped manifest preservation.
 7. Secret exclusion (zero sensitive credentials).
 

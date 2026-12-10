@@ -82,10 +82,16 @@ class TestAgyInstallerB3(unittest.TestCase):
             ".gemini/config/hooks/readonly_guard.py",
             ".gemini/config/hooks.json",
             ".gemini/config/mcp_config.json.template",
-            ".gemini/config/mcp_config.json",
             ".gemini/antigravity-cli/settings.json",
         ):
             self.assertTrue(os.path.isfile(os.path.join(self.tmp, rel)), f"Missing {rel}")
+
+        # Native-first AGY runs without MCP servers: a fresh install must not seed Serena or create mcp_config.json
+        self.assertFalse(os.path.exists(os.path.join(self.tmp, ".gemini/config/mcp_config.json")))
+        self.assertNotIn(".gemini/config/mcp_config.json", self.load_manifest()["artifacts"])
+        # The retired Argon roles are not deployed
+        for gone in ("architect-argon", "auditor-argon"):
+            self.assertFalse(os.path.exists(os.path.join(self.tmp, ".gemini/config/agents", gone)))
 
         self.assertFalse(os.path.exists(os.path.join(self.tmp, ".claude")))
         self.assertFalse(os.path.exists(os.path.join(self.tmp, ".codex")))
@@ -100,18 +106,6 @@ class TestAgyInstallerB3(unittest.TestCase):
             settings = json.load(f)
         self.assertEqual(settings.get("model"), "Gemini 4 Hydrogen (High)")
 
-        # Active Serena MCP config with no hardcoded user/home paths
-        mcp_path = os.path.join(self.tmp, ".gemini/config/mcp_config.json")
-        with open(mcp_path, "r", encoding="utf-8") as f:
-            mcp_raw = f.read()
-        self.assertNotIn("/home/", mcp_raw)
-        self.assertNotIn("{{HOME}}", mcp_raw)
-        mcp = json.loads(mcp_raw)
-        self.assertEqual(
-            mcp["mcpServers"]["serena"],
-            {"command": "serena", "args": ["start-mcp-server", "--context=agent", "--project-from-cwd"]},
-        )
-
         # Real AGY CLI discovery in isolated HOME
         agy_bin = shutil.which("agy")
         self.assertIsNotNone(agy_bin, "agy binary must be in PATH for discovery verification")
@@ -124,8 +118,7 @@ class TestAgyInstallerB3(unittest.TestCase):
 
         p_mcp = subprocess.run([agy_bin, "mcp", "list"], env=iso_env, text=True, capture_output=True)
         self.assertEqual(p_mcp.returncode, 0, p_mcp.stderr)
-        self.assertIn("serena", p_mcp.stdout)
-        self.assertIn("enabled", p_mcp.stdout)
+        self.assertNotIn("serena", p_mcp.stdout)
 
         # Installed agy-role launcher runs cleanly with pinned Hydrogen High
         mock_agy = os.path.join(self.tmp, "mock-agy")
@@ -210,74 +203,31 @@ class TestAgyInstallerB3(unittest.TestCase):
         self.assertEqual(res2["summary"]["CONFLICT"], 0)
         self.assertGreater(res2["summary"]["SKIP"], 0)
 
-    # 6. Existing MCP configuration containing unrelated servers & credentials
-    def test_06_existing_mcp_preserves_unrelated_servers_and_fields(self):
+    # 6. An existing mcp_config.json is not the installer's: it is never read, merged or rewritten
+    def test_06_existing_mcp_config_is_never_touched(self):
         mcp_path = os.path.join(self.tmp, ".gemini", "config", "mcp_config.json")
         os.makedirs(os.path.dirname(mcp_path), exist_ok=True)
-        existing_mcp = {
-            "customTopLevel": "keep-me",
-            "mcpServers": {
-                "github": {
-                    "command": "github-mcp",
-                    "args": ["--stdio"],
-                    "env": {"GITHUB_TOKEN": "ghp_preserve_token"},
-                }
-            },
-        }
-        with open(mcp_path, "w", encoding="utf-8") as f:
-            json.dump(existing_mcp, f, indent=2)
+        for content in (
+            json.dumps({
+                "customTopLevel": "keep-me",
+                "mcpServers": {"github": {"command": "github-mcp", "args": ["--stdio"], "env": {"GITHUB_TOKEN": "ghp_keep"}},
+                               "serena": {"command": "/custom/bin/serena", "args": ["--port=9999"], "disabled": True}},
+            }, indent=2),
+            "{broken mcp json",
+        ):
+            with open(mcp_path, "w", encoding="utf-8") as f:
+                f.write(content)
+            before = sha256_file(mcp_path)
+            for _ in range(2):
+                p = self.run_installer(["--scope", "agy", "--apply", "--json"])
+                self.assertEqual(p.returncode, 0, p.stdout)
+                self.assertEqual(sha256_file(mcp_path), before)
+            self.assertNotIn(".gemini/config/mcp_config.json", self.load_manifest()["artifacts"])
 
-        p = self.run_installer(["--scope", "agy", "--apply", "--json"])
-        self.assertEqual(p.returncode, 0, p.stdout)
-        with open(mcp_path, "r", encoding="utf-8") as f:
-            merged = json.load(f)
-        self.assertEqual(merged["customTopLevel"], "keep-me")
-        self.assertEqual(merged["mcpServers"]["github"], existing_mcp["mcpServers"]["github"])
-        self.assertIn("serena", merged["mcpServers"])
-
-        # Subsequent edit to unrelated server must NOT cause drift conflict on repeat install
-        merged["mcpServers"]["postgres"] = {"command": "pg-mcp", "args": []}
-        with open(mcp_path, "w", encoding="utf-8") as f:
-            json.dump(merged, f, indent=2)
-
-        p2 = self.run_installer(["--scope", "agy", "--apply", "--json"])
-        self.assertEqual(p2.returncode, 0, p2.stdout)
-        res2 = json.loads(p2.stdout)
-        self.assertEqual(res2["executed"], [])
-        with open(mcp_path, "r", encoding="utf-8") as f:
-            after2 = json.load(f)
-        self.assertIn("postgres", after2["mcpServers"])
-
-    # 7. Conflicting Serena configuration detected and reported without overwriting
-    def test_07_conflicting_serena_config_detected_and_blocked(self):
-        mcp_path = os.path.join(self.tmp, ".gemini", "config", "mcp_config.json")
-        os.makedirs(os.path.dirname(mcp_path), exist_ok=True)
-        conflicting = {
-            "mcpServers": {
-                "serena": {"command": "/custom/bin/serena", "args": ["--port=9999"], "disabled": True},
-                "other": {"command": "other-mcp", "args": []},
-            }
-        }
-        with open(mcp_path, "w", encoding="utf-8") as f:
-            json.dump(conflicting, f, indent=2)
-        before = sha256_file(mcp_path)
-
-        p = self.run_installer(["--scope", "agy", "--apply", "--json"])
-        self.assertNotEqual(p.returncode, 0)
-        res = json.loads(p.stdout)
-        self.assertFalse(res["success"])
-        self.assertTrue(any("serena" in c.lower() for c in res["conflicts"]))
-        self.assertEqual(sha256_file(mcp_path), before)
-
-    # 8. Malformed MCP and settings JSON fail closed without overwriting
-    def test_08_malformed_mcp_and_settings_json_fail_closed(self):
-        mcp_path = os.path.join(self.tmp, ".gemini", "config", "mcp_config.json")
+    # 8. Malformed runtime settings JSON fails closed without overwriting
+    def test_08_malformed_settings_json_fails_closed(self):
         settings_path = os.path.join(self.tmp, ".gemini", "antigravity-cli", "settings.json")
-        os.makedirs(os.path.dirname(mcp_path), exist_ok=True)
         os.makedirs(os.path.dirname(settings_path), exist_ok=True)
-
-        with open(mcp_path, "w", encoding="utf-8") as f:
-            f.write("{broken mcp json")
         with open(settings_path, "w", encoding="utf-8") as f:
             f.write("[\"not-an-object\"]")
 
@@ -285,9 +235,7 @@ class TestAgyInstallerB3(unittest.TestCase):
         self.assertNotEqual(p.returncode, 0)
         res = json.loads(p.stdout)
         self.assertFalse(res["success"])
-        self.assertGreaterEqual(len(res["conflicts"]), 2)
-        with open(mcp_path, "r", encoding="utf-8") as f:
-            self.assertEqual(f.read(), "{broken mcp json")
+        self.assertGreaterEqual(len(res["conflicts"]), 1)
         with open(settings_path, "r", encoding="utf-8") as f:
             self.assertEqual(f.read(), "[\"not-an-object\"]")
 
@@ -439,12 +387,22 @@ class TestAgyInstallerB3(unittest.TestCase):
         for rel in (
             ".claude/CLAUDE.md",
             ".codex/AGENTS.md",
+            ".claude/agents/researcher.md",
+            ".claude/agents/reviewer.md",
+            ".claude/skills/agy-delegation/SKILL.md",
+            ".codex/skills/agy-delegation/SKILL.md",
             ".gemini/config/bin/agy-role",
-            ".gemini/config/mcp_config.json",
             ".gemini/antigravity-cli/settings.json",
             ".agents/skills/solution_to_skill/SKILL.md",
         ):
             self.assertTrue(os.path.isfile(os.path.join(self.tmp, rel)), f"Missing {rel}")
+        # Retired workflow pieces are not restored by a fresh install
+        for gone in (
+            ".claude/agents/auditor.md", ".claude/agents/implementer.md", ".claude/agents/orchestrator.md",
+            ".claude/hooks/opus_gate.py", ".claude/hooks/serena_guard.py", ".claude/hooks/evidence_hook.py",
+            ".claude/hooks/agy_routing_reminder.py", ".codex/hooks", ".gemini/config/mcp_config.json",
+        ):
+            self.assertFalse(os.path.exists(os.path.join(self.tmp, gone)), f"Retired artifact deployed: {gone}")
 
     # 15. UP_TO_DATE rows with a stale manifest pin are rebaselined on apply
     def test_15_stale_pins_rebaselined_without_touching_targets(self):
@@ -465,29 +423,26 @@ class TestAgyInstallerB3(unittest.TestCase):
         self.assertFalse(self.load_manifest()["artifacts"][rel]["created_by_installer"])
         other_scope = (".claude/CLAUDE.md", ".codex/AGENTS.md")
         manifest_path = os.path.join(self.tmp, safe_installer.MANIFEST_REL_PATH)
-        mcp_rel = safe_installer.AGY_MCP_CONFIG_REL
 
         # Matching rows are not rewritten
         rows_before = self.load_manifest()["artifacts"]
         self.assertTrue(run()["success"])
         self.assertEqual(self.load_manifest()["artifacts"], rows_before)
 
-        # Target edited locally, then source updated to match; serena pin also stale
+        # Target edited locally, then source updated to match; the other pins are stale too
         write(target, "X\n")
         write(source, "X\n")
         manifest = self.load_manifest()
-        manifest["artifacts"][mcp_rel]["managed_entries"]["mcpServers.serena"]["installed_sha256"] = "0" * 64
         for r in other_scope:
             manifest["artifacts"][r]["installed_sha256"] = "0" * 64
         write(manifest_path, json.dumps(manifest))
         stale = manifest["artifacts"]
-        self.assertFalse(stale[mcp_rel]["managed_entries"]["mcpServers.serena"]["pre_change_present"])
 
         def fingerprint(path):
             st = os.stat(path)
             return (sha256_file(path), st.st_ino, st.st_mtime_ns, st.st_mode)
 
-        targets = [target, os.path.join(self.tmp, mcp_rel)]
+        targets = [target]
         fingerprints = [fingerprint(t) for t in targets]
 
         before = sha256_file(manifest_path)
@@ -501,21 +456,13 @@ class TestAgyInstallerB3(unittest.TestCase):
         self.assertEqual([fingerprint(t) for t in targets], fingerprints)
         rows = self.load_manifest()["artifacts"]
         self.assertEqual(rows[rel]["installed_sha256"], sha256_file(source))
-        self.assertEqual(
-            rows[mcp_rel]["managed_entries"]["mcpServers.serena"]["installed_sha256"],
-            rows_before[mcp_rel]["managed_entries"]["mcpServers.serena"]["installed_sha256"],
-        )
         # Only the pin and last_updated change on a rebaselined row
-        for r in (rel, mcp_rel):
-            expected = json.loads(json.dumps(stale[r]))
-            expected["last_updated"] = rows[r]["last_updated"]
-            if r == rel:
-                expected["installed_sha256"] = sha256_file(source)
-            else:
-                expected["managed_entries"]["mcpServers.serena"] = rows_before[r]["managed_entries"]["mcpServers.serena"]
-            self.assertEqual(rows[r], expected)
+        expected = json.loads(json.dumps(stale[rel]))
+        expected["last_updated"] = rows[rel]["last_updated"]
+        expected["installed_sha256"] = sha256_file(source)
+        self.assertEqual(rows[rel], expected)
         for r in rows:
-            if r not in (rel, mcp_rel):
+            if r != rel:
                 self.assertEqual(rows[r], stale[r])
 
         # A subsequent source change is a clean UPDATE
@@ -528,7 +475,6 @@ class TestAgyInstallerB3(unittest.TestCase):
         write(target, "LOCAL\n")
         write(source, "Z\n")
         manifest = self.load_manifest()
-        manifest["artifacts"][mcp_rel]["managed_entries"]["mcpServers.serena"]["installed_sha256"] = "0" * 64
         manifest["artifacts"]["GEMINI.md"]["installed_sha256"] = "0" * 64  # stale but up to date
         write(manifest_path, json.dumps(manifest))
         before = sha256_file(manifest_path)
@@ -536,74 +482,6 @@ class TestAgyInstallerB3(unittest.TestCase):
         self.assertFalse(res["success"])
         self.assertTrue(any("LOCALLY_MODIFIED_CONFLICT" in c for c in res["conflicts"]))
         self.assertEqual(sha256_file(manifest_path), before)
-
-    # 16. A literal disabled=false is neutral for both UP_TO_DATE and the clean-update baseline
-    def test_16_serena_disabled_false_is_clean_update_real_divergence_conflicts(self):
-        src_root, run = self.copy_source()
-        template = os.path.join(src_root, safe_installer.AGY_MCP_TEMPLATE_REL)
-        mcp_path = os.path.join(self.tmp, safe_installer.AGY_MCP_CONFIG_REL)
-
-        def read(path):
-            with open(path, "r", encoding="utf-8") as f:
-                return json.load(f)
-
-        def edit_serena(path, **changes):
-            data = read(path)
-            data["mcpServers"]["serena"].update(changes)
-            with open(path, "w", encoding="utf-8") as f:
-                json.dump(data, f)
-
-        def pin():
-            row = self.load_manifest()["artifacts"][safe_installer.AGY_MCP_CONFIG_REL]
-            return row["managed_entries"]["mcpServers.serena"]["installed_sha256"]
-
-        def assert_clean_update(args):
-            edit_serena(template, args=args)
-            res = run()
-            self.assertTrue(res["success"], res.get("conflicts"))
-            # The template is also deployed as its own immutable artifact
-            self.assertEqual(
-                res["executed"], [".gemini/config/mcp_config.json.template", safe_installer.AGY_MCP_CONFIG_REL]
-            )
-            self.assertEqual(read(mcp_path)["mcpServers"]["serena"]["args"], args)
-
-        self.assertTrue(run()["success"])
-        # Pins recorded before normalization (raw template hash) stay valid
-        self.assertEqual(pin(), safe_installer.canonical_json_sha256(read(template)["mcpServers"]["serena"]))
-
-        # Plain SKIP, then template change
-        edit_serena(mcp_path, disabled=False)
-        self.assertEqual(run()["executed"], [])
-        assert_clean_update(["v2"])
-
-        # Rebaseline of a stale pin, then template change
-        edit_serena(mcp_path, disabled=False)
-        manifest = self.load_manifest()
-        manifest["artifacts"][safe_installer.AGY_MCP_CONFIG_REL]["managed_entries"]["mcpServers.serena"][
-            "installed_sha256"
-        ] = "0" * 64
-        with open(os.path.join(self.tmp, safe_installer.MANIFEST_REL_PATH), "w", encoding="utf-8") as f:
-            json.dump(manifest, f)
-        self.assertEqual(run()["executed"], [])
-        assert_clean_update(["v3"])
-
-        # A template that spells out the default must not strand its own pin
-        edit_serena(template, disabled=False)
-        self.assertTrue(run()["success"])
-        assert_clean_update(["v4"])
-
-        # Real divergence still conflicts
-        clean = read(mcp_path)
-        edit_serena(template, args=["v5"])
-        for divergence in ({"disabled": True}, {"disabled": False, "args": ["local"]}, {"disabled": 0}):
-            with open(mcp_path, "w", encoding="utf-8") as f:
-                json.dump(clean, f)
-            edit_serena(mcp_path, **divergence)
-            before = sha256_file(mcp_path)
-            res = run()
-            self.assertFalse(res["success"], divergence)
-            self.assertTrue(any("CONFLICTING_SERENA_CONFIG" in c for c in res["conflicts"]), divergence)
-            self.assertEqual(sha256_file(mcp_path), before)
 
 
 if __name__ == "__main__":

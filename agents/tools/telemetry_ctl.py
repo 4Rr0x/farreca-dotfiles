@@ -14,6 +14,7 @@ import hashlib
 import json
 import os
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -173,6 +174,28 @@ def _status(home: Path) -> dict[str, Any]:
     }
 
 
+def _delegation_log_path(home: Path) -> Path:
+    return home / ".local" / "state" / "agy-delegate" / "events.jsonl"
+
+
+def _ensure_delegation_log(path: Path) -> None:
+    """Create the private delegate event log if missing; never truncate, never follow symlinks."""
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    dfd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        os.fchmod(dfd, 0o700)
+        # O_NONBLOCK: a FIFO at the log path must fail fast, not hang the installer
+        fd = os.open(path.name, os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600, dir_fd=dfd)
+        try:
+            st = os.fstat(fd)
+            if not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid() or st.st_nlink != 1:
+                raise OSError("event log is not a private regular file")
+        finally:
+            os.close(fd)
+    finally:
+        os.close(dfd)
+
+
 def _install_timer(home: Path, *, apply: bool) -> dict[str, Any]:
     unit_dir = home / ".config" / "systemd" / "user"
     svc_path = unit_dir / SYSTEMD_SERVICE_NAME
@@ -183,7 +206,7 @@ def _install_timer(home: Path, *, apply: bool) -> dict[str, Any]:
         "Description=Harness2 passive local telemetry incremental sync\n\n"
         "[Service]\n"
         "Type=oneshot\n"
-        f"ExecStart={h2_bin} --quiet telemetry sync\n"
+        f"ExecStart={h2_bin} --quiet telemetry sync --delegation-events {_delegation_log_path(home)}\n"
         "Nice=15\n"
     )
     tmr_content = (
@@ -198,6 +221,10 @@ def _install_timer(home: Path, *, apply: bool) -> dict[str, Any]:
     )
     if not apply:
         return {"ok": True, "apply": False, "service_path": str(svc_path), "timer_path": str(tmr_path)}
+    try:
+        _ensure_delegation_log(_delegation_log_path(home))
+    except OSError as exc:
+        return {"ok": False, "error": f"delegation event log not usable: {exc}"}
     unit_dir.mkdir(parents=True, exist_ok=True)
     svc_path.write_text(svc_content, encoding="utf-8")
     tmr_path.write_text(tmr_content, encoding="utf-8")

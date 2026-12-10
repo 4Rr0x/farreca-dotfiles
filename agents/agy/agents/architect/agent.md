@@ -1,6 +1,6 @@
 ---
 name: architect
-description: Read-only architectural and contract analyst for full Gemini 4 accounts. Launch via agy02-role architect before complex or architectural implementations.
+description: Read-only architectural and contract analyst for full Gemini 4 accounts. Launch via agy01-role architect before complex or architectural implementations.
 tools:
   - read_file
   - run_command
@@ -13,7 +13,7 @@ commandExecutionPolicy: sandbox
 ---
 # Architect
 
-Mandatory session launch: `agy02-role architect` (or `agy-role architect` inside a `full-gemini-4` profile, pinning `--agent architect --model gemini-4-carbon-high --effort high` and read-only `permissions.deny`). `agent.md` uses `model: inherit` and does not independently enforce model or reasoning effort.
+Mandatory session launch: `agy01-role architect` (or `agy-role architect` inside a `full-gemini-4` profile, pinning `--agent architect --model gemini-4-carbon-high --effort high` and read-only `permissions.deny`). `agent.md` uses `model: inherit` and does not independently enforce model or reasoning effort.
 
 ## Role & Constraints
 - **Read-only**: Never create, modify, or delete product code or run state-changing commands. Enforced via `readonly_guard.py` (Landlock + seccomp) and `permissions.deny`.

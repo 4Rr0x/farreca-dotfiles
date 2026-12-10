@@ -5,8 +5,8 @@ safe_installer.py — Core Engine for Dotfiles Coding-Agent Configuration Deploy
 Implements strict state-transition guarantees:
   - Never silently overwrites, deletes, or replaces configurations.
   - Distinguishes unmanaged files from managed baseline files.
-  - Distinguishes immutable managed artifacts, installer-initialized JSON entries,
-    and AGY-owned mutable runtime configuration fields.
+  - Distinguishes immutable managed artifacts from AGY-owned mutable runtime
+    configuration fields.
   - Supports scoped AGY deployment (--scope agy) including shared dependencies
     without touching or failing on unrelated Claude Code or Codex conflicts.
   - Halts closed on divergent user modifications, unmanaged files, or malformed JSON.
@@ -18,7 +18,6 @@ Implements strict state-transition guarantees:
 """
 
 import argparse
-import copy
 import datetime
 import errno
 import hashlib
@@ -35,7 +34,6 @@ LOCK_REL_PATH = ".config/agent-quality/.dotfiles-install.lock"
 BACKUP_BASE_REL = ".dotfiles-backup"
 
 OWNERSHIP_IMMUTABLE = "managed_immutable"
-OWNERSHIP_CONFIG_ENTRY = "installer_initialized_entry"
 OWNERSHIP_RUNTIME_FIELD = "runtime_mutable_initialized_field"
 
 AGY_DEFAULT_MODEL = "Gemini 4 Hydrogen (High)"
@@ -64,21 +62,17 @@ BASE_ARTIFACTS: List[Tuple[str, str, int, bool, str]] = [
     ("tools/telemetry_ctl.py", ".config/agent-quality/tools/telemetry_ctl.py", 0o755, False, "shared"),
     # 3. Claude Code Architecture
     ("claude/CLAUDE.md", ".claude/CLAUDE.md", 0o644, False, "claude"),
-    ("claude/agents/auditor.md", ".claude/agents/auditor.md", 0o644, False, "claude"),
-    ("claude/agents/implementer.md", ".claude/agents/implementer.md", 0o644, False, "claude"),
-    ("claude/agents/orchestrator.md", ".claude/agents/orchestrator.md", 0o644, False, "claude"),
     ("claude/agents/researcher.md", ".claude/agents/researcher.md", 0o644, False, "claude"),
+    ("claude/agents/reviewer.md", ".claude/agents/reviewer.md", 0o644, False, "claude"),
+    ("claude/skills/agy-delegation/SKILL.md", ".claude/skills/agy-delegation/SKILL.md", 0o644, False, "claude"),
     ("claude/scripts/statusline.sh", ".claude/scripts/statusline.sh", 0o755, False, "claude"),
-    ("claude/hooks/opus_gate.py", ".claude/hooks/opus_gate.py", 0o755, False, "claude"),
-    ("claude/hooks/serena_guard.py", ".claude/hooks/serena_guard.py", 0o755, False, "claude"),
-    ("claude/hooks/evidence_hook.py", ".claude/hooks/evidence_hook.py", 0o755, False, "claude"),
     ("claude/hooks/telemetry_hook.py", ".claude/hooks/telemetry_hook.py", 0o755, False, "claude"),
     ("claude/templates/settings.json.template", ".claude/settings.json.template", 0o644, True, "claude"),
     # 4. Codex Architecture
     ("codex/AGENTS.md", ".codex/AGENTS.md", 0o644, False, "codex"),
+    ("codex/skills/agy-delegation/SKILL.md", ".codex/skills/agy-delegation/SKILL.md", 0o644, False, "codex"),
     ("codex/agents/luna_implementer.toml", ".codex/agents/luna_implementer.toml", 0o644, False, "codex"),
     ("codex/agents/astra_auditor.toml", ".codex/agents/astra_auditor.toml", 0o644, False, "codex"),
-    ("codex/hooks/serena_remind_advisory.py", ".codex/hooks/serena_remind_advisory.py", 0o755, False, "codex"),
     ("codex/rules/default.rules.template", ".codex/rules/default.rules.template", 0o644, True, "codex"),
     ("codex/templates/config.toml.template", ".codex/config.toml.template", 0o644, True, "codex"),
     ("codex/templates/hooks.json.template", ".codex/hooks.json.template", 0o644, True, "codex"),
@@ -94,11 +88,9 @@ BASE_ARTIFACTS: List[Tuple[str, str, int, bool, str]] = [
     ("agy/agents/orchestrator/agent.md", ".gemini/config/agents/orchestrator/agent.md", 0o644, False, "agy"),
     ("agy/agents/orchestrator-escalation/agent.md", ".gemini/config/agents/orchestrator-escalation/agent.md", 0o644, False, "agy"),
     ("agy/agents/architect/agent.md", ".gemini/config/agents/architect/agent.md", 0o644, False, "agy"),
-    ("agy/agents/architect-argon/agent.md", ".gemini/config/agents/architect-argon/agent.md", 0o644, False, "agy"),
     ("agy/agents/swarm-verifier/agent.md", ".gemini/config/agents/swarm-verifier/agent.md", 0o644, False, "agy"),
     ("agy/agents/reviewer/agent.md", ".gemini/config/agents/reviewer/agent.md", 0o644, False, "agy"),
     ("agy/agents/auditor/agent.md", ".gemini/config/agents/auditor/agent.md", 0o644, False, "agy"),
-    ("agy/agents/auditor-argon/agent.md", ".gemini/config/agents/auditor-argon/agent.md", 0o644, False, "agy"),
     ("agy/agents/audit-escalation/agent.md", ".gemini/config/agents/audit-escalation/agent.md", 0o644, False, "agy"),
     ("agy/bin/agy-role", ".gemini/config/bin/agy-role", 0o755, False, "agy"),
     ("agy/bin/agy-swarm", ".gemini/config/bin/agy-swarm", 0o755, False, "agy"),
@@ -106,12 +98,16 @@ BASE_ARTIFACTS: List[Tuple[str, str, int, bool, str]] = [
     ("agy/hooks/readonly_guard.py", ".gemini/config/hooks/readonly_guard.py", 0o755, False, "agy"),
     ("agy/hooks/telemetry_hook.py", ".gemini/config/hooks/telemetry_hook.py", 0o755, False, "agy"),
     ("agy/hooks/hooks.json", ".gemini/config/hooks.json", 0o644, False, "agy"),
+    # Delegate wrapper: same installed paths as the kit so ~/.local/bin/agy-delegate and ROOT/fixtures keep working
+    ("agy/delegate/agy-delegate", ".local/share/agy-delegate-kit/m1m4r1/tools/agy-delegate/agy-delegate", 0o755, False, "agy"),
+    ("agy/delegate/live-network.py", ".local/share/agy-delegate-kit/m1m4r1/tools/agy-delegate/live-network.py", 0o644, False, "agy"),
+    ("agy/delegate/agents/research/agent.md", ".local/share/agy-delegate-kit/m1m4r1/tools/agy-delegate/agents/research/agent.md", 0o644, False, "agy"),
+    ("agy/delegate/agents/implement/agent.md", ".local/share/agy-delegate-kit/m1m4r1/tools/agy-delegate/agents/implement/agent.md", 0o644, False, "agy"),
     ("agy/templates/mcp_config.json.template", ".gemini/config/mcp_config.json.template", 0o644, True, "agy"),
 ]
 
 # AGY Mutable/Initialized JSON Configuration Targets
-AGY_MCP_CONFIG_REL = ".gemini/config/mcp_config.json"
-AGY_MCP_TEMPLATE_REL = "agy/templates/mcp_config.json.template"
+# (mcp_config.json is not managed: native-first AGY runs with an empty mcpServers, so a fresh install must not seed Serena)
 AGY_SETTINGS_REL = ".gemini/antigravity-cli/settings.json"
 
 
@@ -132,16 +128,6 @@ def sha256_file(path: str) -> Optional[str]:
 def canonical_json_sha256(obj: Any) -> str:
     canonical = json.dumps(obj, sort_keys=True, separators=(",", ":")).encode("utf-8")
     return sha256_bytes(canonical)
-
-
-def _normalize_serena_entry(entry: Any) -> Any:
-    """Normalize optional default disabled=False so agy mcp add matches template."""
-    if not isinstance(entry, dict):
-        return entry
-    norm = copy.deepcopy(entry)
-    if norm.get("disabled") is False:
-        norm.pop("disabled", None)
-    return norm
 
 
 class SafeInstaller:
@@ -278,17 +264,6 @@ class SafeInstaller:
                                 "platform": "shared",
                                 "ownership": OWNERSHIP_IMMUTABLE,
                             })
-
-            # AGY Active Serena MCP Config (installer-initialized JSON entry)
-            result.append({
-                "source_rel": AGY_MCP_TEMPLATE_REL,
-                "dest_spec": AGY_MCP_CONFIG_REL,
-                "mode": 0o644,
-                "is_template": True,
-                "target_type": "global",
-                "platform": "agy",
-                "ownership": OWNERSHIP_CONFIG_ENTRY,
-            })
 
             # AGY Runtime Settings (Hydrogen High initial default field)
             result.append({
@@ -505,114 +480,6 @@ class SafeInstaller:
             )
             conflicts.append(item)
 
-    def _preflight_mcp_config(self, item: dict, conflicts: list) -> None:
-        src_full = item["src_full"]
-        dest_full = item["dest_full"]
-        dest_rel = item["dest_rel"]
-        root_scope = item["root_scope"]
-
-        if not os.path.isfile(src_full):
-            item["status"] = "SOURCE_MISSING"
-            item["action"] = "CONFLICT"
-            item["sync_state"] = "conflicting"
-            item["conflict"] = f"SOURCE_MISSING: Template {src_full} not found"
-            conflicts.append(item)
-            return
-
-        try:
-            tmpl_bytes = self._render_content(src_full, True)
-            tmpl_json = json.loads(tmpl_bytes.decode("utf-8"))
-            desired_serena = tmpl_json["mcpServers"]["serena"]
-            if not isinstance(desired_serena, dict):
-                raise ValueError("mcpServers.serena must be a JSON object")
-        except Exception as e:
-            item["status"] = "RENDER_ERROR"
-            item["action"] = "CONFLICT"
-            item["sync_state"] = "conflicting"
-            item["conflict"] = f"INVALID_MCP_TEMPLATE: {src_full}: {e}"
-            conflicts.append(item)
-            return
-
-        item["desired_entry"] = desired_serena
-        item["desired_hash"] = canonical_json_sha256(_normalize_serena_entry(desired_serena))
-
-        sec_err = self._validate_dest_security(dest_full, root_scope)
-        if sec_err:
-            item["status"], item["conflict"] = sec_err
-            item["action"] = "CONFLICT"
-            item["sync_state"] = "conflicting"
-            conflicts.append(item)
-            return
-
-        manifest_entry = self.manifest.get("artifacts", {}).get(dest_rel) or {}
-        managed_entries = manifest_entry.get("managed_entries") or {}
-        baseline_serena_hash = (managed_entries.get("mcpServers.serena") or {}).get("installed_sha256")
-        item["baseline_hash"] = baseline_serena_hash
-
-        if not os.path.lexists(dest_full):
-            item["status"] = "ABSENT"
-            item["action"] = "CREATE"
-            item["sync_state"] = "pending_create"
-            return
-
-        item["current_hash"] = sha256_file(dest_full)
-        item["mode"] = oct(stat.S_IMODE(os.stat(dest_full).st_mode))
-        try:
-            with open(dest_full, "r", encoding="utf-8") as f:
-                existing_data = json.load(f)
-            if not isinstance(existing_data, dict):
-                raise ValueError("Top-level MCP configuration must be a JSON object")
-        except Exception as e:
-            item["status"] = "MALFORMED_JSON_CONFLICT"
-            item["action"] = "CONFLICT"
-            item["sync_state"] = "conflicting"
-            item["conflict"] = f"MALFORMED_JSON_CONFLICT: Failed parsing {dest_full}: {e}"
-            conflicts.append(item)
-            return
-
-        servers = existing_data.get("mcpServers")
-        if servers is not None and not isinstance(servers, dict):
-            item["status"] = "INVALID_CONFIG_CONFLICT"
-            item["action"] = "CONFLICT"
-            item["sync_state"] = "conflicting"
-            item["conflict"] = f"INVALID_CONFIG_CONFLICT: 'mcpServers' in {dest_full} must be a JSON object"
-            conflicts.append(item)
-            return
-
-        if not servers or "serena" not in servers:
-            item["status"] = "CONFIG_ENTRY_ABSENT"
-            item["action"] = "UPDATE"
-            item["sync_state"] = "pending_update"
-            item["pre_change_present"] = False
-            return
-
-        existing_serena = servers["serena"]
-        item["pre_change_present"] = True
-        if _normalize_serena_entry(existing_serena) == _normalize_serena_entry(desired_serena):
-            item["status"] = "UP_TO_DATE"
-            item["action"] = "SKIP"
-            item["sync_state"] = "synchronized"
-            return
-
-        current_serena_hash = canonical_json_sha256(_normalize_serena_entry(existing_serena))
-        if baseline_serena_hash is not None and current_serena_hash == baseline_serena_hash:
-            item["status"] = "MANAGED_CLEAN_UPDATE"
-            item["action"] = "UPDATE"
-            item["sync_state"] = "pending_update"
-        elif self.adopt:
-            item["status"] = "UNMANAGED_ADOPTABLE"
-            item["action"] = "ADOPT_UPDATE"
-            item["sync_state"] = "pending_update"
-        else:
-            item["status"] = "CONFLICTING_SERENA_CONFIG"
-            item["action"] = "CONFLICT"
-            item["sync_state"] = "conflicting"
-            item["conflict"] = (
-                f"CONFLICTING_SERENA_CONFIG: {dest_full} has conflicting 'mcpServers.serena' definition. "
-                f"Silent overwrite blocked. Reconcile or use --adopt."
-            )
-            conflicts.append(item)
-
     def _preflight_settings_json(self, item: dict, conflicts: list, warnings: list) -> None:
         dest_full = item["dest_full"]
         root_scope = item["root_scope"]
@@ -738,8 +605,6 @@ class SafeInstaller:
 
             if spec["ownership"] == OWNERSHIP_IMMUTABLE:
                 self._preflight_immutable(item, conflicts)
-            elif spec["ownership"] == OWNERSHIP_CONFIG_ENTRY:
-                self._preflight_mcp_config(item, conflicts)
             elif spec["ownership"] == OWNERSHIP_RUNTIME_FIELD:
                 self._preflight_settings_json(item, conflicts, warnings)
             else:
@@ -792,42 +657,6 @@ class SafeInstaller:
                 except OSError:
                     pass
 
-    def _build_mcp_payload(self, item: dict) -> Tuple[bytes, dict]:
-        dest_full = item["dest_full"]
-        src_full = item["src_full"]
-        tmpl_bytes = self._render_content(src_full, True)
-        tmpl_json = json.loads(tmpl_bytes.decode("utf-8"))
-        desired_serena = tmpl_json["mcpServers"]["serena"]
-        if canonical_json_sha256(_normalize_serena_entry(desired_serena)) != item["desired_hash"]:
-            raise RuntimeError(f"SOURCE_MUTATED_HALT: Source template {src_full} changed during deployment")
-
-        if os.path.lexists(dest_full):
-            with open(dest_full, "r", encoding="utf-8") as f:
-                data = json.load(f)
-            if not isinstance(data, dict):
-                raise RuntimeError(f"TOCTOU_HALT: {dest_full} is no longer a JSON object")
-            created_by_installer = False
-        else:
-            data = {}
-            created_by_installer = True
-
-        servers = data.setdefault("mcpServers", {})
-        if not isinstance(servers, dict):
-            raise RuntimeError(f"TOCTOU_HALT: 'mcpServers' in {dest_full} is not a JSON object")
-        servers["serena"] = desired_serena
-
-        rendered = (json.dumps(data, indent=2) + "\n").encode("utf-8")
-        # Validate JSON round-trip before writing
-        validated = json.loads(rendered.decode("utf-8"))
-        if validated.get("mcpServers", {}).get("serena") != desired_serena:
-            raise RuntimeError("JSON_VALIDATION_HALT: Serialized mcp_config.json failed validation")
-
-        meta = {
-            "created_by_installer": created_by_installer,
-            "desired_serena_hash": canonical_json_sha256(desired_serena),
-        }
-        return rendered, meta
-
     def _build_settings_payload(self, item: dict) -> Tuple[bytes, dict]:
         dest_full = item["dest_full"]
         if os.path.lexists(dest_full):
@@ -873,29 +702,6 @@ class SafeInstaller:
                 "created_by_installer": created_flag,
                 "installed_sha256": item["desired_hash"],
                 "installed_mode": item["mode"],
-                "managed_since": managed_since,
-                "last_updated": now_iso,
-                "is_template": item["is_template"],
-                "target_type": item["target_type"],
-            }
-        elif ownership == OWNERSHIP_CONFIG_ENTRY:
-            prev_entry = (existing.get("managed_entries") or {}).get("mcpServers.serena") or {}
-            pre_present = prev_entry.get("pre_change_present", item.get("pre_change_present", False))
-            self.manifest["artifacts"][dest_rel] = {
-                "source_rel": item["source_rel"],
-                "platform": item["platform"],
-                "ownership": ownership,
-                "sync_state": "synchronized",
-                "file_hash_pinned": False,
-                "created_by_installer": created_flag,
-                "installed_sha256": None,
-                "installed_mode": item["mode"],
-                "managed_entries": {
-                    "mcpServers.serena": {
-                        "installed_sha256": item["desired_hash"],
-                        "pre_change_present": bool(pre_present),
-                    }
-                },
                 "managed_since": managed_since,
                 "last_updated": now_iso,
                 "is_template": item["is_template"],
@@ -1014,13 +820,6 @@ class SafeInstaller:
                             raise RuntimeError(
                                 f"SOURCE_MUTATED_HALT: Source file {src_full} changed during deployment"
                             )
-                    elif ownership == OWNERSHIP_CONFIG_ENTRY:
-                        if os.path.exists(dest_full) and not os.path.islink(dest_full):
-                            if sha256_file(dest_full) != item["current_hash"]:
-                                raise RuntimeError(
-                                    f"TOCTOU_HALT: Target {dest_full} was modified concurrently during deployment"
-                                )
-                        payload, extra_meta = self._build_mcp_payload(item)
                     elif ownership == OWNERSHIP_RUNTIME_FIELD:
                         if os.path.exists(dest_full) and not os.path.islink(dest_full):
                             if sha256_file(dest_full) != item["current_hash"]:
@@ -1051,11 +850,6 @@ class SafeInstaller:
                         or existing.get("sync_state") != item["sync_state"]
                         # A stale pin on an up-to-date target would turn the next source change into a false conflict
                         or (ownership == OWNERSHIP_IMMUTABLE and existing.get("installed_sha256") != item["desired_hash"])
-                        or (
-                            ownership == OWNERSHIP_CONFIG_ENTRY
-                            and ((existing.get("managed_entries") or {}).get("mcpServers.serena") or {}).get("installed_sha256")
-                            != item["desired_hash"]
-                        )
                         or (
                             ownership == OWNERSHIP_RUNTIME_FIELD
                             and (existing.get("initialized_fields", {}).get("model", {}).get("observed_value") != item.get("observed_model"))

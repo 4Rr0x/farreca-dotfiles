@@ -81,7 +81,7 @@
       "id": "agy_swarm_orchestration",
       "canonical_source": "skills/agy_swarm_orchestration/SKILL.md",
       "version": "1.1.0",
-      "description": "Native AGY Swarm orchestration workflow for full Gemini 4 accounts (agy02). Enforces R0-R4 risk-adaptive sizing, exact model pinning, contract-first delegation, disjoint file ownership, workspace isolation, internal Carbon verification, bounded remediation, and separate-session formal audit handoff.",
+      "description": "Native AGY Swarm orchestration workflow for full Gemini 4 accounts (agy01). Enforces R0-R4 risk-adaptive sizing, exact model pinning, contract-first delegation, disjoint file ownership, workspace isolation, internal Carbon verification, bounded remediation, and separate-session formal audit handoff.",
       "scope": "GLOBAL_MANUAL",
       "eligible_agents": ["agy"],
       "eligible_projects": ["*"],

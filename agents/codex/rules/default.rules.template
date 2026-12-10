@@ -1,25 +1,54 @@
-prefix_rule(pattern=["rm", "-f", "graphify-out/.graphify_diff.txt"], decision="allow")
+# User execpolicy rules. Strictest match wins: forbidden > prompt > allow.
+# "allow" runs the command OUTSIDE the sandbox without asking, so only commands that must leave it belong there.
+# These match a command's first words. A shell line with a redirect, variable, glob or "~" is not split and is
+# not matched; it then runs inside the sandbox, and leaving the sandbox still needs an approval.
+
+# Allowances kept: only commands that must leave the sandbox. git commit, git merge and git pull are NOT here: they run a
+# repository's hooks, so unconditionally outside the sandbox they would be repository code. With no rule they run inside the
+# sandbox where it allows them and ask you where it does not. A rule matches the leading words only, so a "narrow" allow
+# also matches extra arguments; rm of a file in the workspace needs no allow because the sandbox permits it.
 prefix_rule(pattern=["git", "add"], decision="allow")
-prefix_rule(pattern=["git", "commit"], decision="allow")
-prefix_rule(pattern=["git", "merge", "--ff-only"], decision="allow")
-prefix_rule(pattern=["git", "pull"], decision="allow")
+# Read-only inspection, kept so it needs no escalation.
 prefix_rule(pattern=["git", "branch", "-a", "-vv"], decision="allow")
 prefix_rule(pattern=["git", "status", "--short", "--branch"], decision="allow")
 prefix_rule(pattern=["git", "status", "--short"], decision="allow")
 prefix_rule(pattern=["git", "diff", "--cached", "--check"], decision="allow")
 prefix_rule(pattern=["git", "diff", "--cached", "--stat"], decision="allow")
 prefix_rule(pattern=["pwd"], decision="allow")
-prefix_rule(pattern=["{{HOME}}/.codex/skills/orchestrate-work/scripts/delegate"], decision="allow")
-prefix_rule(pattern=["sed", "-n", "1,260p", "{{HOME}}/.codex/skills/orchestrate-work/scripts/delegate"], decision="allow")
-prefix_rule(pattern=["{{HOME}}/.codex/skills/orchestrate-work/scripts/delegate-batch"], decision="allow")
-prefix_rule(pattern=["python", "-m", "maestrum", "sessions", "--help"], decision="allow")
-prefix_rule(pattern=["python", "-m", "maestrum", "sessions", "--limit", "5"], decision="allow")
 prefix_rule(pattern=["docker", "ps"], decision="allow")
 prefix_rule(pattern=["docker", "inspect"], decision="allow")
 prefix_rule(pattern=["docker", "logs", "--tail"], decision="allow")
 prefix_rule(pattern=["docker", "image", "ls"], decision="allow")
-prefix_rule(pattern=["npm", "run", "build"], decision="allow")
-prefix_rule(pattern=["python3", "scripts/verify/run_tests.py", "web-test"], decision="allow")
-prefix_rule(pattern=["python3", "scripts/verify/run_tests.py", "web-build"], decision="allow")
-prefix_rule(pattern=["python3", "tests/run.py", "all", "--no-color"], decision="allow")
-prefix_rule(pattern=["make", "test_http_internal"], decision="allow")
+
+# Another agent, or a launcher of one.
+prefix_rule(pattern=["codex"], decision="prompt", justification="starts or delegates to another agent")
+prefix_rule(pattern=["claude"], decision="prompt", justification="starts or delegates to another agent")
+prefix_rule(pattern=["claude-workbench"], decision="prompt", justification="starts or delegates to another agent")
+prefix_rule(pattern=["agy"], decision="prompt", justification="starts or delegates to another agent")
+prefix_rule(pattern=["agy00"], decision="prompt", justification="starts or delegates to another agent")
+prefix_rule(pattern=["agy01"], decision="prompt", justification="starts or delegates to another agent")
+prefix_rule(pattern=["agy01-swarm"], decision="prompt", justification="starts or delegates to another agent")
+prefix_rule(pattern=["agy01-argon-exp"], decision="prompt", justification="starts or delegates to another agent")
+prefix_rule(pattern=["agy01-orchestrator-carbon"], decision="prompt", justification="starts or delegates to another agent")
+prefix_rule(pattern=["agy01-orchestrator-neon"], decision="prompt", justification="starts or delegates to another agent")
+prefix_rule(pattern=["agy01-profile-start"], decision="prompt", justification="starts or delegates to another agent")
+prefix_rule(pattern=["agy-delegate"], decision="prompt", justification="starts or delegates to another agent")
+prefix_rule(pattern=["opencode"], decision="prompt", justification="starts or delegates to another agent")
+prefix_rule(pattern=["cao"], decision="prompt", justification="starts or delegates to another agent")
+prefix_rule(pattern=["wfenv"], decision="prompt", justification="starts or delegates to another agent")
+prefix_rule(pattern=["wfenv-codex"], decision="prompt", justification="starts or delegates to another agent")
+prefix_rule(pattern=["wfenv-agy"], decision="prompt", justification="starts or delegates to another agent")
+prefix_rule(pattern=["harness2", ["run", "chat", "eval", "judge"]], decision="prompt", justification="may call a model")
+
+# Leaves this machine, or discards work.
+prefix_rule(pattern=["git", "push"], decision="prompt", justification="sends content off this machine")
+prefix_rule(pattern=["git", "reset", "--hard"], decision="prompt", justification="discards work")
+prefix_rule(pattern=["git", "clean"], decision="prompt", justification="deletes untracked files")
+prefix_rule(pattern=["git", "checkout", ["--", "."]], decision="prompt", justification="discards changes")
+prefix_rule(pattern=["git", "restore"], decision="prompt", justification="may discard changes")
+prefix_rule(pattern=["git", "branch", "-D"], decision="prompt", justification="deletes a branch")
+prefix_rule(pattern=["git", "stash", ["drop", "clear"]], decision="prompt", justification="deletes stashed work")
+
+# Hook bypass, in the spellings a prefix can see.
+prefix_rule(pattern=["git", "commit", ["--no-verify", "-n"]], decision="forbidden", justification="do not bypass git hooks")
+prefix_rule(pattern=["git", "-c"], decision="prompt", justification="can override hooks or commands")

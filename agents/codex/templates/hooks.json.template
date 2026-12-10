@@ -7,31 +7,6 @@
           {
             "type": "command",
             "command": "{{HOME}}/.local/bin/graphify hook-check"
-          },
-          {
-            "type": "command",
-            "command": "/usr/bin/python3 {{HOME}}/.codex/hooks/serena_remind_advisory.py"
-          }
-        ]
-      }
-    ],
-    "SessionStart": [
-      {
-        "matcher": "startup|resume",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "serena-hooks activate --client=codex"
-          }
-        ]
-      }
-    ],
-    "Stop": [
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "serena-hooks cleanup --client=codex"
           }
         ]
       }

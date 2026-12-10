@@ -4,7 +4,7 @@
 Tests fail-closed worker identity verification, role-specific authorization,
 numbered role normalization, traditional subagent preservation, formal auditor
 isolation, symlink/path-traversal defense, termination enforcement, concurrent
-roster updates, and hardened Swarm launcher (agy-swarm / agy02-swarm).
+roster updates, and hardened Swarm launcher (agy-swarm / agy01-swarm).
 
 Uses disposable temporary fixtures and mocked binaries/DBs only; never touches
 live authentication, OAuth tokens, or real conversation databases.
@@ -29,7 +29,7 @@ AGENTS_ROOT = REPO_ROOT / "agents"
 GUARD = AGENTS_ROOT / "agy" / "hooks" / "readonly_guard.py"
 ROLE_LAUNCHER = AGENTS_ROOT / "agy" / "bin" / "agy-role"
 SWARM_LAUNCHER = AGENTS_ROOT / "agy" / "bin" / "agy-swarm"
-DEPLOYED_AGY02_SWARM = Path("/home/arrox/.local/bin/agy02-swarm")
+DEPLOYED_AGY01_SWARM = Path("/home/arrox/.local/bin/agy01-swarm")
 
 
 def create_full_conv_db(
@@ -707,7 +707,7 @@ class TestAgySwarmAuthzS1(unittest.TestCase):
         kind, dec = self._call("cid-impl-1", "read_file", {})
         self.assertEqual(kind, "deny", f"killed worker still allowed after concurrent kill: {dec}")
 
-    # 20 & 21. Swarm launcher (agy-swarm + deployed agy02-swarm) removes --dangerously-skip-permissions
+    # 20 & 21. Swarm launcher (agy-swarm + deployed agy01-swarm) removes --dangerously-skip-permissions
     # and enforces full-gemini-4 profile, flag allowlist, settings boundary, and Hydrogen-only isolation
     def test_16_swarm_launcher_hardening_and_hydrogen_only_isolation(self):
         self.assertTrue(SWARM_LAUNCHER.is_file(), f"missing {SWARM_LAUNCHER}")
@@ -728,7 +728,7 @@ class TestAgySwarmAuthzS1(unittest.TestCase):
         (full_home / ".gemini" / "config" / "account_profile.json").write_text(
             json.dumps({
                 "schema_version": 1,
-                "account_id": "agy02",
+                "account_id": "agy01",
                 "account_class": "full-gemini-4",
                 "swarm_enabled": True,
                 "allowed_models": ["gemini-4-neon-high", "gemini-4-neon-xhigh"],
@@ -809,32 +809,32 @@ class TestAgySwarmAuthzS1(unittest.TestCase):
         h_argv = json.loads(p_h_role.stdout)["argv"]
         self.assertEqual(h_argv[:6], ["--agent", "implementer", "--model", "gemini-4-hydrogen-high", "--effort", "high"])
 
-        # Deployed agy02-swarm must NOT invoke agy02 or pass --dangerously-skip-permissions
-        if DEPLOYED_AGY02_SWARM.is_file():
+        # Deployed agy01-swarm must NOT invoke agy01 or pass --dangerously-skip-permissions
+        if DEPLOYED_AGY01_SWARM.is_file():
             fake_home = self.root / "fake_real_home"
             (fake_home / ".local" / "bin").mkdir(parents=True)
-            (fake_home / ".local" / "state" / "agy02").mkdir(parents=True)
-            dev_home = fake_home / ".local" / "share" / "agy02-profile" / "home"
+            (fake_home / ".local" / "state" / "agy01").mkdir(parents=True)
+            dev_home = fake_home / ".local" / "share" / "agy01-profile" / "home"
             (dev_home / ".gemini" / "config" / "bin").mkdir(parents=True)
             (dev_home / ".gemini" / "config" / "account_profile.json").write_text(
                 (full_home / ".gemini" / "config" / "account_profile.json").read_text(encoding="utf-8"),
                 encoding="utf-8",
             )
             os.symlink(SWARM_LAUNCHER, dev_home / ".gemini" / "config" / "bin" / "agy-swarm")
-            # Mock agy02-profile-start as harmless no-op
-            pstart = fake_home / ".local" / "bin" / "agy02-profile-start"
+            # Mock agy01-profile-start as harmless no-op
+            pstart = fake_home / ".local" / "bin" / "agy01-profile-start"
             pstart.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
             os.chmod(pstart, 0o755)
-            # Trap script if agy02 is ever called
-            trap_agy02 = fake_home / ".local" / "bin" / "agy02"
-            trap_agy02.write_text("#!/usr/bin/env bash\necho CALLED_AGY02 >&2\nexit 99\n", encoding="utf-8")
-            os.chmod(trap_agy02, 0o755)
+            # Trap script if agy01 is ever called
+            trap_agy01 = fake_home / ".local" / "bin" / "agy01"
+            trap_agy01.write_text("#!/usr/bin/env bash\necho CALLED_AGY01 >&2\nexit 99\n", encoding="utf-8")
+            os.chmod(trap_agy01, 0o755)
 
             env_dep = {k: v for k, v in os.environ.items() if not k.startswith("AGY_")}
             env_dep["MAESTRUM_REAL_HOME"] = str(fake_home)
             env_dep["MAESTRUM_REAL_AGY"] = str(mock_agy)
-            p_dep = subprocess.run([str(DEPLOYED_AGY02_SWARM), "-p", "/swarm hi"], env=env_dep, text=True, capture_output=True)
-            self.assertEqual(p_dep.returncode, 0, f"deployed agy02-swarm failed: {p_dep.stderr}")
+            p_dep = subprocess.run([str(DEPLOYED_AGY01_SWARM), "-p", "/swarm hi"], env=env_dep, text=True, capture_output=True)
+            self.assertEqual(p_dep.returncode, 0, f"deployed agy01-swarm failed: {p_dep.stderr}")
             dep_data = json.loads(p_dep.stdout)
             self.assertNotIn("--dangerously-skip-permissions", dep_data["argv"])
             self.assertIn("--sandbox", dep_data["argv"])

@@ -3,11 +3,14 @@
 
 model = "gpt-6.2-sol"
 model_reasoning_effort = "high"
-approvals_reviewer = "auto_review"
+approvals_reviewer = "user"
 
 [features]
 hooks = true
 multi_agent = true
+
+[features.multi_agent_v2]
+expose_spawn_agent_model_overrides = true
 
 [agents]
 enabled = true
@@ -20,6 +23,7 @@ description = "Independent architecture, security, and correctness auditor. Use 
 config_file = "agents/astra_auditor.toml"
 
 [mcp_servers.serena]
+enabled = false
 command = "serena"
 args = ["start-mcp-server", "--context=codex", "--project-from-cwd"]
 
@@ -31,7 +35,7 @@ source_type = "git"
 source = "https://github.com/DietrichGebert/ponytail.git"
 
 [plugins."ponytail@ponytail"]
-enabled = true
+enabled = false
 
 [tui]
 screen_reader_detection_done = true

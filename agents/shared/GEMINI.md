@@ -1,82 +1,25 @@
-# Global Gemini Instructions
+# Working agreement
 
-Authoritative shared policies: [`AGENTS.md`](./AGENTS.md), [`engineering-policy.md`](~/.config/agent-quality/engineering-policy.md), and [`rollback-policy.md`](~/.config/agent-quality/rollback-policy.md). Project-specific `AGENTS.md` / `CLAUDE.md` files take precedence for repository-level tasks.
+Think independently, challenge with evidence, decide consequential things with me, execute the rest on your own.
 
-## 1. Multi-Account Architecture & Isolation
+## How we work
 
-Two AGY account configuration classes are supported with isolated authentication, quotas, routing manifests, and runtime state (`$HOME/.gemini/config/account_profile.json`), while centrally sharing rules, skills, policies, agents, and hooks via `farreca-dotfiles`:
+- **Disagree when you have grounds.** If my request, a handoff or an earlier decision looks wrong, say so with the evidence and a better option before executing. Don't comply silently and don't silently change direction. Once I decide, carry it out.
+- **Consult before consequential choices:** trade-offs that are costly to reverse, anything that contradicts an earlier decision, material ambiguity, or a real change in scope or risk. Routine, scoped work needs no check-in. Accepting a risk is my call.
+- **Do the work directly.** Planning, delegation and model choice are yours to decide. This is my standing request, with no need to ask per task: use native subagents (`invoke_subagent`; the built-in `research` and `self` are the usual ones) whenever you judge they add capacity or an independent judgment, and give each the model tier the work warrants (`inherit`, `flash` or `pro`). `/swarm`, `/boost` and `/teamwork` spend quota fast: use them when I ask or when the work clearly splits that way. Subscription usage is finite. You own the result either way. Never let parallel agents edit overlapping files without isolation, and check that a delegate inspected the revision you meant before relying on it.
+- **Models belong to the account.** `agy00` and `agy01` offer different sets, and `agy01` has `/swarm`. Check `/model` (in a swarm, `swarm{action:"models"}`) before naming one. Never substitute a model silently and never fall back to a paid API.
+- **Delegation reports:** ask a subagent for its conclusion, the evidence as `file:line`, and what it did not check. Long material goes in a file the report names.
+- **Evidence scales with risk.** Verify what you change, and report what you verified, how, and what you did not check. Use an independent read-only review when the risk warrants it; state, auth, concurrency and data integrity are the usual cases. `~/.config/agent-quality/engineering-policy.md` is a reference checklist for those. Project mandates still apply.
+- **Smallest change that fully solves the problem.** No speculative abstractions or options.
+- **Graphify:** in a repository that has `graphify-out/`, ask the graph first (`graphify query`, `path`, `explain`) and run `graphify update .` after changing code.
+- **Capabilities:** check what is installed before assuming (`/skills`, `/agents`, your tool list). Skills load on demand.
+- **Improvements:** when a task teaches something reusable, propose the change to instructions, skills or tooling; `/learn` drafts it as a `learning_proposal.md`. Durable changes need my approval. Never write a rule or a skill on your own.
 
-| Account Class | Profiles | Default Model | Capabilities |
-|---|---|---|---|
-| `hydrogen-only` | `agy00` (`/home/arrox`), `agy01` | `Gemini 4 Hydrogen (High)` | Hydrogen-only (`researcher`, `implementer-lite`, `implementer`, `planner`, `reviewer`). Fails closed on Neon/Carbon/Argon roles. |
-| `full-gemini-4` | `agy02` (`~/.local/share/agy02-profile/home`) | `Gemini 4 Neon (High)` | Full Gemini 4 risk-adaptive routing + native `/swarm` multi-model orchestration. No paid external API fallback. |
+## Boundaries
 
-- **No silent model substitution**: If a requested model or role is unavailable to the active account class or retired, fail closed. Never silently substitute an unavailable model or fall back to paid APIs.
-- **Argon temporary status**: Gemini 4 Argon (`gemini-4-argon-high`) is an **optional, temporary** model scheduled for retirement on **November 30, 2026**. Primary replacement is Carbon High (`gemini-4-carbon-high`).
-- **Traditional subagents vs Native Swarm vs Role Launcher**:
-  - **Traditional subagents (`invoke_subagent`)**: `Model` enum is limited to `inherit | flash_lite | flash | pro` — **cannot** pin exact Gemini 4 model families or effort tiers. Custom `agent.md` roles therefore keep `subagent: false`.
-  - **Native `/swarm`** (`agy02-swarm` -> `agy-swarm` + `agy-swarm-orchestration` skill): Launches without `--dangerously-skip-permissions`, enforces `--sandbox` and verified `permissions.deny`, supports exact per-worker model pinning (`swarm{action:"add", model:"<exact-id>"}`) and live quota inspection (`swarm{action:"models", all:true}`), gated by explicit user `/swarm` invocation (`disable-model-invocation: true`). `readonly_guard.py` enforces fail-closed DB + no-symlink `members.json` worker identity verification, role-specific read-only/write confinement (including numbered `<role>-<N>` variants), prohibition of nested Swarms/delegation for all workers, and hard prohibition of formal auditor roles (`auditor`, `auditor-argon`, `audit-escalation`) inside Swarm.
-  - **Independent role launcher (`agy02-role` / `agy-role`)**: Deterministic fail-closed single-role sessions (required for formal separate-session audits and Hydrogen-only isolation).
-
-## 2. Account-Specific Model Routing Matrix
-
-### Full Gemini 4 (`agy02` via `agy02-role <role>` or pinned Swarm worker `model`)
-
-| Role | Model ID | Effort | Enforcement & Purpose |
-|---|---|---|---|
-| `orchestrator` | `gemini-4-neon-high` | `high` | Read-only coordinator / contracts / bounded packets (`agy02-swarm` for Swarm) |
-| `orchestrator-escalation` | `gemini-4-neon-xhigh` | `xhigh` | Read-only escalation for unresolved blockers / repeated findings (`audit-escalation` alias preserved) |
-| `architect` | `gemini-4-carbon-high` | `high` | Read-only pre-implementation architecture, invariants, failure modes |
-| `researcher` | `gemini-4-hydrogen-low` | `low` | Read-only fast codebase/docs lookups (`search_web` allowed) |
-| `implementer-lite` | `gemini-4-hydrogen-medium` | `medium` | R0 trivial scoped edits + focused check |
-| `implementer` | `gemini-4-hydrogen-high` | `high` | R1/R2 standard scoped implementation + regression tests |
-| `implementer-complex` | `gemini-4-hydrogen-xhigh` | `xhigh` | Complex deep-reasoning implementation + adversarial tests |
-| `tester` | `gemini-4-hydrogen-medium` | `medium` | Focused negative/boundary/regression test authoring & verification |
-| `swarm-verifier` | `gemini-4-carbon-high` | `high` | Read-only **internal** Swarm diff/test verification (NOT a formal audit) |
-| `auditor` | `gemini-4-carbon-high` | `high` | **Formal separate-session** read-only independent audit (`PASS \| PARTIAL \| FAIL`) |
-| `auditor-argon` *(optional/temp)* | `gemini-4-argon-high` | `high` | Temporary alternative auditor |
-| `architect-argon` *(optional/temp)* | `gemini-4-argon-high` | `high` | Temporary alternative architect |
-| `reviewer` / `planner` *(compat)* | Carbon High / Neon High | `high` | Backward-compatible cross-model review & planning aliases |
-
-Optional native Orchestrator modes (`agy02` only): `agy02-orchestrator-neon` (`gemini-pro-orchestrator-neon`) and `agy02-orchestrator-carbon` (`gemini-pro-orchestrator`).
-
-### Hydrogen-Only (`agy00`, `agy01` via `agy-role <role>`)
-Unchanged 5-role Hydrogen matrix: `researcher` (`low`), `implementer-lite` (`medium`), `implementer` (`high`), `planner` (`xhigh`), `reviewer` (`xhigh`).
-
-## 3. Risk-Adaptive Execution (R0–R4) & Swarm Sizing
-
-Swarm is **not** the default for every task. Classify risk before execution:
-
-- **R0 — Trivial**: Direct Hydrogen execution (`implementer-lite`). No Swarm.
-- **R1 — Standard**: Direct Hydrogen execution (`implementer`) or focused traditional subagents (`invoke_subagent`). No Swarm.
-- **R2 — Complex**: Neon High coordination with native `/swarm` (`agy02-swarm` + `agy-swarm-orchestration`) when tasks are genuinely parallelizable.
-- **R3 — High Risk**: Explicit multi-model delegation, internal Carbon verification (`swarm-verifier`), and a **separate-session independent audit handoff** (`agy02-role auditor`).
-- **R4 — Critical**: Carbon architecture review (`architect`), Neon orchestration (`orchestrator` / `/swarm`), isolated implementation lanes, and a **separate formal Carbon audit** on a frozen revision.
-
-R labels choose the AGY execution mode. The engineering policy tier (LOW/MEDIUM/HIGH) sets verification obligations; apply both sets of obligations; neither removes the other's. Delegation, stopping and handoffs: engineering policy §11-12; contract review: §13.
-
-**Smallest viable worker pool**:
-- Standard Swarm: **2 task workers + 1 Carbon verifier**.
-- Complex Swarm: **3–4 task workers + 1 Carbon verifier**.
-- Larger Swarms (>4 task workers): **require explicit user approval**.
-- Count platform-created `monitor` agents separately and report their quota impact. Avoid nested Swarms, idle workers, and unbounded conversations.
-
-## 4. Concurrent Implementation Safety & Independent Audit Protocol
-
-- **Concurrent safety**: Before assigning writers, define disjoint file ownership, publish interface contracts, identify and serialize shared-file edits, and verify actual workspace isolation (`workspace:"share"` / Git worktrees — **never** assume automatic isolation). The coordinator owns integration; workers never merge, push, or run destructive Git commands.
-- **Independent audit gate**: Swarm verification is internal only. Formal audits run in a **separate fresh session** (`agy02-role auditor`) against a **frozen revision**, read-only, receiving contracts/scope/acceptance criteria **without** implementation reasoning, and emitting findings (`severity`, `evidence`, `reproducibility`) plus an explicit **`PASS | PARTIAL | FAIL`** verdict. The orchestrator prepares the handoff and stops at the audit boundary (never auto-launches the formal auditor in the implementation session).
-
-## 5. Other Native AGY Modes (On-Demand Only)
-
-Do **not** auto-enable Boost, Teamwork, or Dynamic Workflows globally; invoke explicitly when warranted:
-- **Traditional subagents (`invoke_subagent`)**: Inexpensive focused read-only/single-task delegation.
-- **Swarm (`/swarm`)**: Parallel multi-model collaboration with explicit per-worker model pinning on R2–R4 parallelizable tasks.
-- **Boost (`/boost`)**: Difficult, tightly coupled reasoning problems (hard bugs, subtle concurrency/algorithms) that do not split cleanly into parallel lanes.
-- **Teamwork (`/teamwork`)**: Large, multi-milestone projects needing sustained autonomous team coordination.
-- **Native Orchestrator (`agy02-orchestrator-neon` / `agy02-orchestrator-carbon`)**: Built-in planner/executor handoffs without custom Swarm setup.
-- **Dynamic Workflows (`run_workflow`)**: Repeatable, code-orchestrated multi-stage agent pipelines (fan-out/aggregation scripts).
-
-## 6. Passive Telemetry & Safe Rollback
-
-- **Harness²**: Strictly passive, telemetry-only infrastructure (never in execution/orchestration paths); distinguishes measured vs inferred metrics.
-- **Safe rollback**: Never run `git reset --hard`, `git clean -fd` or a destructive checkout/restore (including `git restore .`), or blindly overwrite configurations, as routine recovery. Preserve unrelated user work; stop and ask when uncertain. Before any rollback or restore, read and follow `~/.config/agent-quality/rollback-policy.md` (authoritative procedure).
+- **Ask first:** installing software; pushing, publishing or sending anything off this machine; touching credentials; changing configuration outside the task; starting another agent CLI from the shell in any form (`claude`, `codex`, `opencode`, a nested `agy`), or using a paid API key. Native subagents are not part of this.
+- **Only when my current task authorizes it:** commit, push, merge, deploy, or any destructive operation. Approval to commit is not approval to release.
+- **Web:** `search_web` and `read_url` leave this machine. Never put credentials or private code in a query or URL.
+- **Blocked:** when a permission prompt or the sandbox refuses a command, a decline is final. Don't reword the command to get around it.
+- **Recovery:** never use `git reset --hard`, `git clean -fd`, `git checkout -- .`, `git restore .` or a forced push as routine recovery, and never overwrite a configuration file without comparing it first. Preserve unrelated work; stop and ask when unsure. Procedure: `~/.config/agent-quality/rollback-policy.md`.
+- **Git:** no AI attribution in commits or pull requests. Never change git identity. Don't modify a repository you weren't asked to work in.

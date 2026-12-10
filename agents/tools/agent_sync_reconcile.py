@@ -45,7 +45,7 @@ MAX_CANDIDATE_RECORDS = 32  # per profile in report.json; every entry is still e
 SHA256 = re.compile(r"[a-f0-9]{64}")
 DEFAULT_PROJECTION = "agents/agent-sync/projection.json"
 # SHA-256 of the canonical JSON of the whole projection; any change to a key or row is fatal.
-PROJECTION_SHA256 = "a227ec623f2e9665bf281f9519c568df67ec402242f310092e4f0ca9713d3c98"
+PROJECTION_SHA256 = "b5955f085230ed804632926cab7d9dacee48c286888477996b776aaf726845e5"
 MANIFEST_PATH = ".config/agent-quality/dotfiles_manifest.json"
 # 1 is what safe_installer.py wrote before it recorded ownership; 2 may still carry such rows.
 MANIFEST_VERSIONS = (1, 2)
@@ -63,11 +63,10 @@ class AgyProfile(NamedTuple):
     wrappers: tuple[str, ...]  # under <observed home>/.local/bin; dotfiles does not manage their contents
 
 
-# All three are mandatory; no host policy makes one optional.
+# Both are mandatory; no host policy makes one optional.
 AGY_PROFILES = (
     AgyProfile("agy00", "", "hydrogen-only", False, ()),
-    AgyProfile("agy01", ".local/share/agy01-profile/home/", "hydrogen-only", True, ("agy01",)),
-    AgyProfile("agy02", ".local/share/agy02-profile/home/", "full-gemini-4", True, ("agy02-role", "agy02-swarm")),
+    AgyProfile("agy01", ".local/share/agy01-profile/home/", "full-gemini-4", True, ("agy01", "agy01-role", "agy01-swarm")),
 )
 # What agy-profile-link links into an isolated profile; the optional ones only when agy00 has the source.
 AGY_CONFIG_LINKS = ("agents", "hooks", "hooks.json", "bin")
@@ -391,9 +390,9 @@ def _render_template(raw: bytes, deploy_home: str) -> bytes:
     return raw.replace(b"{{HOME}}", os.fsencode(deploy_home))
 
 
-def _mcp_entry(document: dict[str, Any], key: str) -> dict[str, Any]:
+def _mcp_entry(document: dict[str, Any], key: str, may_be_disabled: bool = False) -> dict[str, Any]:
     entry = document[key]["serena"]
-    if not _entry_valid(entry) or not _enabled(entry):
+    if not _entry_valid(entry) or not (may_be_disabled or _enabled(entry)):
         raise ReconcileError("canonical-invalid")
     return entry
 
@@ -406,7 +405,8 @@ def _canonical_expectations(raws: dict[str, bytes], deploy_home: str) -> dict[st
     state, codex = _parse(_render_template(raws["codex-serena"], deploy_home), "toml")
     if state != "ok":
         raise ReconcileError("canonical-invalid")
-    return {"agy": _mcp_entry(agy, "mcpServers"), "codex": _mcp_entry(codex, "mcp_servers")}
+    # Native-first Codex ships Serena defined but disabled (opt-in per session): the definition is canonical, enabling it is not.
+    return {"agy": _mcp_entry(agy, "mcpServers"), "codex": _mcp_entry(codex, "mcp_servers", may_be_disabled=True)}
 
 
 def _render_hub(projection: dict[str, Any], raws: dict[str, bytes], agy_entry: dict[str, Any]) -> dict[str, bytes]:
@@ -560,7 +560,7 @@ def _enabled(entry: dict[str, Any]) -> bool:
 
 
 def _normalized(entry: Any) -> Any:
-    """The one neutral spelling, as in safe_installer: a literal disabled=false is the same as omitting it."""
+    """The one neutral spelling: a literal disabled=false is the same as omitting it."""
     if isinstance(entry, dict) and entry.get("disabled") is False:
         return {key: value for key, value in entry.items() if key != "disabled"}
     return entry
@@ -608,7 +608,9 @@ def _evaluate_servers(servers: dict[str, Any], canonical: dict[str, Any] | None)
             continue
         record["enabled"] = _enabled(entry)
         if not record["enabled"]:
-            record["state"] = "disabled"
+            # Canonical intent is "defined but off" (native-first Codex): a disabled registration equal to it is correct.
+            exact = canonical is not None and name == "serena" and not _enabled(canonical) and not _differences(entry, canonical)
+            record["state"] = "matching" if exact else "disabled"
             continue
         definitions.append(_typed({k: v for k, v in entry.items() if k not in ("enabled", "disabled")}))
         if canonical is None:
@@ -790,7 +792,7 @@ def _agy00_account_failures(document: dict[str, Any], agy: AgyCanonical) -> set[
 def _agy_failures(
     profile: AgyProfile, observed: dict[str, Input], canonical: Canonical, deploy_home: str
 ) -> set[str]:
-    """The one static validator for all three AGY profiles."""
+    """The one static validator for all AGY profiles."""
     agy = canonical.agy
     config = profile.prefix + ".gemini/config/"
     codes: set[str] = set()

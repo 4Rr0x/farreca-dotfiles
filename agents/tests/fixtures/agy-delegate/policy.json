@@ -1,0 +1,27 @@
+{
+  "version": 1,
+  "callers": ["codex", "claude-code"],
+  "profiles": {
+    "agy00": {
+      "account_class": "hydrogen-only",
+      "fixture_identity": "synthetic-agy00-hydrogen-only",
+      "subscription_verified": true,
+      "roles": {
+        "researcher": ["gemini-4-hydrogen-low"],
+        "planner": ["gemini-4-hydrogen-xhigh"],
+        "reviewer": ["gemini-4-hydrogen-xhigh"]
+      }
+    },
+    "agy01": {
+      "account_class": "full-gemini-4",
+      "fixture_identity": "synthetic-agy01-full-gemini-4",
+      "subscription_verified": true,
+      "roles": {
+        "researcher": ["gemini-4-hydrogen-low"],
+        "architect": ["gemini-4-carbon-high"],
+        "reviewer": ["gemini-4-carbon-high"],
+        "planner": ["gemini-4-neon-high"]
+      }
+    }
+  }
+}

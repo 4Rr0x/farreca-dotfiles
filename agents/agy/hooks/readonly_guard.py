@@ -786,7 +786,7 @@ def verify_session_identity(payload: dict) -> tuple[str, dict | None, str]:
                     "error",
                     None,
                     f"formal independent auditor role {db_role!r} cannot execute inside Swarm; "
-                    f"launch a separate fresh session via agy02-role {base_role}",
+                    f"launch a separate fresh session via agy01-role {base_role}",
                 )
             if role_kind == "forbidden_coordinator":
                 return (
@@ -1009,7 +1009,7 @@ def _validate_coordinator_swarm_call(args: dict) -> str | None:
         if kind == "forbidden_auditor":
             return (
                 f"formal independent auditor role {raw_name!r} cannot be spawned inside Swarm; "
-                f"run a separate fresh session via agy02-role {base_role}"
+                f"run a separate fresh session via agy01-role {base_role}"
             )
         if kind == "forbidden_coordinator":
             return f"coordinator/orchestrator role {raw_name!r} cannot be spawned as a Swarm worker"

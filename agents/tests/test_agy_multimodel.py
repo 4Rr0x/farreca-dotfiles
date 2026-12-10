@@ -78,7 +78,7 @@ class TestAgyMultiModel(unittest.TestCase):
             json.dumps(
                 {
                     "schema_version": 1,
-                    "account_id": "agy02",
+                    "account_id": "agy01",
                     "account_class": "full-gemini-4",
                     "default_model": "Gemini 4 Neon (High)",
                     "allowed_models": [
@@ -136,7 +136,7 @@ class TestAgyMultiModel(unittest.TestCase):
             self.assertEqual(data["env"]["AGY_REQUESTED_ROLE"], role)
             self.assertEqual(data["env"]["AGY_REQUESTED_MODEL"], model)
             self.assertEqual(data["env"]["AGY_ACCOUNT_CLASS"], "full-gemini-4")
-            self.assertEqual(data["env"]["AGY_ACCOUNT_ID"], "agy02")
+            self.assertEqual(data["env"]["AGY_ACCOUNT_ID"], "agy01")
             settings = json.loads(argv[argv.index("--settings") + 1])
             deny = settings["permissions"]["deny"]
             self.assertIn("invoke_subagent(*)", deny)
@@ -183,7 +183,7 @@ class TestAgyMultiModel(unittest.TestCase):
             json.dumps(
                 {
                     "schema_version": 1,
-                    "account_id": "agy02",
+                    "account_id": "agy01",
                     "account_class": "full-gemini-4",
                     "allowed_models": ["gemini-4-carbon-high"],
                     "temporary_models": {},
@@ -217,7 +217,7 @@ class TestAgyMultiModel(unittest.TestCase):
             json.dumps(
                 {
                     "schema_version": 1,
-                    "account_id": "agy02",
+                    "account_id": "agy01",
                     "account_class": "full-gemini-4",
                     "allowed_models": ["gemini-4-hydrogen-high"],
                 }
@@ -237,12 +237,10 @@ class TestAgyMultiModel(unittest.TestCase):
             "orchestrator",
             "orchestrator-escalation",
             "architect",
-            "architect-argon",
             "implementer-complex",
             "tester",
             "swarm-verifier",
             "auditor",
-            "auditor-argon",
             "audit-escalation",
         ):
             agent_md = AGENTS_DIR / role / "agent.md"
@@ -258,6 +256,10 @@ class TestAgyMultiModel(unittest.TestCase):
             tools_found = re.findall(r"(?m)^\s*-\s*([A-Za-z0-9_]+)\s*$", fm)
             for forbidden in ("invoke_subagent", "define_subagent", "manage_subagents", "run_workflow", "swarm"):
                 self.assertNotIn(forbidden, tools_found)
+
+        # Argon is retired (2026-11-30): its role definitions are no longer shipped
+        for gone in ("architect-argon", "auditor-argon"):
+            self.assertFalse((AGENTS_DIR / gone).exists(), gone)
 
         # Verify global Swarm orchestration skill exists with manual invocation guard
         swarm_skill = AGENTS_ROOT / "skills" / "agy_swarm_orchestration" / "SKILL.md"
@@ -408,7 +410,7 @@ class TestAgyMultiModel(unittest.TestCase):
         env = {
             **os.environ,
             "HOME": str(self.f_home),
-            "AGY_ACCOUNT_ID": "agy02",
+            "AGY_ACCOUNT_ID": "agy01",
             "AGY_ACCOUNT_CLASS": "full-gemini-4",
             "AGY_ROLE": "auditor",
             "AGY_REQUESTED_ROLE": "auditor",
@@ -442,7 +444,7 @@ class TestAgyMultiModel(unittest.TestCase):
         raw = log_path.read_text(encoding="utf-8")
         self.assertNotIn("SECRET_USER_PROMPT", raw)
         self.assertNotIn("SUPERSECRET", raw)
-        self.assertNotIn("agy02", raw)  # Must be anonymized!
+        self.assertNotIn("agy01", raw)  # Must be anonymized!
         rec = json.loads(raw.strip())
         self.assertEqual(rec["platform"], "agy")
         self.assertTrue(rec["account_id_hash"].startswith("acct:"))
@@ -492,7 +494,7 @@ class TestAgyMultiModel(unittest.TestCase):
                 str(PROFILE_LINK),
                 "--real-home", str(real_h),
                 "--profile-home", str(prof_h),
-                "--account-id", "agy02",
+                "--account-id", "agy01",
                 "--account-class", "full-gemini-4",
                 "--json",
             ],
@@ -510,7 +512,7 @@ class TestAgyMultiModel(unittest.TestCase):
                 str(PROFILE_LINK),
                 "--real-home", str(real_h),
                 "--profile-home", str(prof_h),
-                "--account-id", "agy02",
+                "--account-id", "agy01",
                 "--account-class", "full-gemini-4",
                 "--apply",
                 "--json",
@@ -534,7 +536,7 @@ class TestAgyMultiModel(unittest.TestCase):
                 str(PROFILE_LINK),
                 "--real-home", str(real_h),
                 "--profile-home", str(prof_h),
-                "--account-id", "agy02",
+                "--account-id", "agy01",
                 "--account-class", "full-gemini-4",
                 "--apply",
                 "--json",

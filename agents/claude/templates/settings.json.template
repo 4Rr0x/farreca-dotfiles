@@ -1,20 +1,38 @@
 {
-  "skillListingMaxDescChars": 200,
-  "skillListingBudgetFraction": 0.005,
   "env": {
-    "ECC_DISABLED_HOOKS": "post:bash:command-log-cost",
     "DO_NOT_TRACK": "1",
-    "CLAUDE_CODE_ENABLE_FUNCTION_HOOKS": "1",
+    "DISABLE_ERROR_REPORTING": "1",
     "CLAUDE_CODE_ENABLE_EXPERIMENTAL_ADVISOR_TOOL": "1",
-    "DISABLE_ERROR_REPORTING": "1"
+    "GEMINI_API_KEY": "",
+    "ENABLE_CLAUDEAI_MCP_SERVERS": "false",
+    "CLAUDE_CODE_ENABLE_FUNCTION_HOOKS": "1"
   },
-  "forceLoginMethod": "claudeai",
   "attribution": {
     "commit": "",
     "pr": ""
   },
   "includeCoAuthoredBy": false,
+  "forceLoginMethod": "claudeai",
+  "model": "sonnet",
+  "advisorModel": "opus",
+  "modelSettings": {
+    "claude-sonnet-5-5": {
+      "effortLevel": "high"
+    },
+    "claude-opus-5-5": {
+      "effortLevel": "high"
+    }
+  },
+  "claudeMdExcludes": [
+    "{{HOME}}/AGENTS.md"
+  ],
+  "deniedMcpServers": [
+    {
+      "serverName": "serena"
+    }
+  ],
   "permissions": {
+    "disableBypassPermissionsMode": "disable",
     "allow": [
       "mcp__serena__find_symbol",
       "mcp__serena__get_symbols_overview",
@@ -28,35 +46,82 @@
       "mcp__serena__check_onboarding_performed"
     ],
     "deny": [
+      "Read(~/.ssh/**)",
+      "Read(~/.gnupg/**)",
+      "Read(~/.claude/.credentials.json)",
+      "Read(~/.codex/auth.json)",
+      "Read(~/.gemini/antigravity-cli/antigravity-oauth-token)",
+      "Read(~/.config/gh/hosts.yml)",
+      "Read(~/.docker/config.json)",
+      "Read(~/.aws/**)",
+      "Read(~/.bashrc)",
+      "Edit(~/.config/agy-delegate/**)",
+      "Edit(~/.local/share/agy-delegate-kit/**)",
+      "mcp__serena__execute_shell_command",
+      "mcp__serena__serena_repl",
       "mcp__serena__rename_symbol",
       "mcp__serena__replace_in_files",
       "mcp__serena__safe_delete_symbol",
-      "mcp__serena__serena_repl",
-      "mcp__serena__execute_shell_command",
       "mcp__serena__delete_memory",
-      "mcp__serena__rename_memory"
+      "mcp__serena__rename_memory",
+      "mcp__serena__replace_symbol_body",
+      "mcp__serena__insert_after_symbol",
+      "mcp__serena__insert_before_symbol",
+      "mcp__serena__replace_content",
+      "Bash(git commit * --no-verify*)",
+      "Bash(git -C * commit * --no-verify*)",
+      "Bash(git -c core.hooksPath*)"
     ],
     "ask": [
-      "Agent(auditor)",
-      "Agent(ecc:architect)",
-      "Agent(ecc:planner)",
-      "Agent(ecc:spec-miner)",
-      "Agent(ecc:healthcare-reviewer)",
-      "Bash(codex exec:*)",
-      "Bash(codex review:*)",
-      "Bash(codex --ask-for-approval:*)",
-      "Bash(codex * exec *)",
-      "Bash(claude -p:*)",
-      "Bash(claude --print:*)",
-      "Bash(claude --model:*)",
-      "Bash(node *astra-review.js*)"
+      "Bash(git reset --hard*)",
+      "Bash(git -C * reset --hard*)",
+      "Bash(git clean *)",
+      "Bash(git -C * clean *)",
+      "Bash(git checkout -- *)",
+      "Bash(git checkout .)",
+      "Bash(git restore .)",
+      "Bash(git push --force*)",
+      "Bash(git push -f*)",
+      "Bash(git push * --force*)",
+      "Bash(git push * -f)",
+      "Bash(git -C * push * --force*)",
+      "Bash(git branch -D *)",
+      "Bash(git stash drop*)",
+      "Bash(git stash clear*)",
+      "Bash(node *astra-review.js*)",
+      "mcp__claude_ai_Gmail__send_message",
+      "mcp__claude_ai_Gmail__reply",
+      "mcp__claude_ai_Gmail__forward",
+      "mcp__claude_ai_Gmail__trash_message",
+      "mcp__claude_ai_Gmail__trash_thread",
+      "mcp__claude_ai_Gmail__delete_draft",
+      "mcp__claude_ai_Gmail__delete_label",
+      "mcp__claude_ai_Google_Calendar__create_event",
+      "mcp__claude_ai_Google_Calendar__update_event",
+      "mcp__claude_ai_Google_Calendar__delete_event",
+      "mcp__claude_ai_Google_Calendar__respond_to_event",
+      "mcp__claude_ai_Google_Drive__share_file",
+      "mcp__claude_ai_Google_Drive__trash_file",
+      "mcp__claude_ai_Google_Drive__update_file",
+      "mcp__claude_ai_Google_Drive__request_access",
+      "mcp__claude_ai_Google_Docs__update_doc",
+      "mcp__claude_ai_Google_Sheets__batch_clear_values",
+      "mcp__claude_ai_Google_Sheets__update_values",
+      "mcp__claude_ai_Google_Sheets__update_formulas",
+      "mcp__claude_ai_Google_Sheets__update_spreadsheet",
+      "mcp__claude_ai_Google_Slides__update_presentation",
+      "mcp__claude_ai_Claude_Docs__delete"
     ]
   },
-  "model": "sonnet",
-  "advisorModel": "opus",
-  "theme": "dark",
-  "preferredNotifChannel": "auto",
-  "remoteControlAtStartup": true,
+  "autoMode": {
+    "soft_deny": [
+      "$defaults",
+      "Launch Another Agent CLI [named+specifics — **must name:** the agent CLI or harness being started]: Starting a session of another coding-agent CLI from the shell: `codex`, `agy` and its account wrappers (`agy00`, `agy01*`), `agy-delegate`, `opencode`, `cao`, `harness2 run`, `chat`, `eval` or `judge`, or a nested `claude`. Any form counts: headless (`exec`, `-p`), interactive, a prompt argument, a full path, or a launch wrapped in `env`, `tmux`, `script`, `setsid`, `sh -c` or a launcher script such as `wfenv` or `session-tests*.sh`. Each one spends a subscription and may send repository content to another provider. Looking at an installation without starting a session (`--version`, `--help`, `mcp list`, `doctor`, `login status`) is not a launch. The built-in Agent tool is not covered: native subagents, on any model, are ordinary."
+    ],
+    "environment": [
+      "$defaults"
+    ]
+  },
   "hooks": {
     "SessionStart": [
       {
@@ -134,53 +199,29 @@
           }
         ]
       }
-    ],
-    "TaskCompleted": [
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "/usr/bin/python3 -I {{HOME}}/.claude/hooks/evidence_hook.py",
-            "timeout": 30
-          }
-        ]
-      }
-    ],
-    "PreToolUse": [
-      {
-        "matcher": "Agent",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "/bin/sh -c '/usr/bin/python3 -I {{HOME}}/.claude/hooks/opus_gate.py || exit 2'",
-            "timeout": 10,
-            "onFailure": "block"
-          }
-        ]
-      },
-      {
-        "matcher": "mcp__serena__.*",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "/bin/sh -c '/usr/bin/python3 -I {{HOME}}/.claude/hooks/serena_guard.py || exit 2'",
-            "timeout": 20,
-            "onFailure": "block"
-          }
-        ]
-      }
     ]
   },
-  "statusLine": {
-    "type": "command",
-    "command": "bash {{HOME}}/.claude/scripts/statusline.sh"
-  },
+  "syncClaudeAiPlugins": false,
   "enabledPlugins": {
-    "ponytail@ponytail": true,
-    "ecc@ecc": true,
-    "savvy-progress@claude-kit": true,
+    "ponytail@ponytail": false,
+    "ecc@ecc": false,
+    "savvy-progress@claude-kit": false,
     "cc-plugin-you-should-know@builtin": true,
-    "terminal-browser@terminal-browser": true
+    "terminal-browser@terminal-browser": false
+  },
+  "pluginConfigs": {
+    "ponytail@ponytail": {
+      "options": {
+        "ledger": true,
+        "sendNames": true
+      }
+    },
+    "ecc@ecc": {
+      "options": {
+        "hooks_enabled": false,
+        "hook_profile": "minimal"
+      }
+    }
   },
   "extraKnownMarketplaces": {
     "ponytail": {
@@ -208,41 +249,50 @@
       }
     }
   },
-  "pluginConfigs": {
-    "ponytail@ponytail": {
-      "options": {
-        "ledger": true,
-        "sendNames": true
-      }
-    },
-    "ecc@ecc": {
-      "options": {
-        "hooks_enabled": true,
-        "hook_profile": "standard"
-      }
-    }
+  "statusLine": {
+    "type": "command",
+    "command": "bash {{HOME}}/.claude/scripts/statusline.sh"
   },
-  "modelSettings": {
-    "claude-sonnet-5-5": {
-      "effortLevel": "high"
-    }
-  },
-  "autoMode": {
-    "soft_deny": [
-      "$defaults"
-    ],
-    "environment": []
-  },
+  "remoteControlAtStartup": true,
+  "theme": "dark",
+  "preferredNotifChannel": "auto",
   "spinnerVerbs": {
     "mode": "append",
     "verbs": [
+      "Larping",
+      "Brain Rotting",
+      "A Escacar Pedra",
+      "A Meter Mais Tabaco",
+      "Só Mais 5 Minutinhos",
+      "Eish, cá burro",
+      "Tá Bonito Tá",
+      "Isto é Só Problemas",
+      "É Desta Que Vai",
+      "One Eternity Later",
       "Using 200 IQ",
+      "Aura Farming",
+      "Sigma Computing",
+      "Deululu is the Solulu",
+      "Put the Fries in the Bag",
+      "Bro Might Be Onto Something",
       "Standing On Business",
+      "Touching Grass",
+      "Blaming the Compiler",
+      "Segfaulting Gracefully",
+      "Summoning Stack Overflow",
       "Consulting the Rubber Duck",
+      "Gaslighting the Debugger",
       "Fixing the Fix of the Fix",
+      "Introducing New Bugs",
+      "Deleting Production",
       "Praying to the CI Gods",
       "Searching for the Missing Semicolon",
-      "Asking Opus for Forgiveness"
+      "Compiling hopes and dreams",
+      "Spending your tokens",
+      "Burning Your Subscription",
+      "Making the Auditor Cry",
+      "Asking Opus for Forgiveness",
+      "Chat We're Cooked"
     ]
   }
 }

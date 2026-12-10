@@ -1,0 +1,2125 @@
+#!/usr/bin/python3
+"""Bounded read-only AGY delegation with a synthetic offline fixture mode."""
+from __future__ import annotations
+
+import argparse
+import datetime as dt
+import difflib
+import fcntl
+import filecmp
+import hashlib
+import json
+import os
+import posixpath
+import pwd
+import re
+import selectors
+import shutil
+import signal
+import stat
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import uuid
+from pathlib import Path
+from typing import Any
+
+CLEANUP_GRACE_SECONDS = 0.2
+CLEANUP_KILL_WAIT_SECONDS = 1.0
+
+ROOT = Path(__file__).resolve().parents[2]
+FIXTURES = ROOT / "fixtures"
+WORKSPACE = FIXTURES / "workspace"
+POLICY = FIXTURES / "policy.json"
+WORKER = FIXTURES / "worker.py"
+MAX_PROMPT = 32_000
+MAX_POLICY = 16_384
+MAX_RESULT = 12_000
+# Streaming text_delta events repeat the response (~9 stream bytes per answer char), so a 12k-char answer needs ~120 kB.
+MAX_CAPTURE = 131_072
+MAX_INFO = 4_096
+MIN_TIMEOUT = 1
+DEFAULT_TIMEOUT = 10
+MAX_TIMEOUT = 30
+AUTH_FAILURE = re.compile(r"(?i)(please sign in|not logged in|auth(?:entication)?\s+fail(?:ed|ure)|unauthenticated|oauth|invalid_grant|\b401\b)")
+QUOTA_FAILURE = re.compile(r"(?i)(quota exceeded|usage.?limit|rate.?limit|insufficient_quota|too many requests|resource_exhausted|\b429\b)")
+BWRAP = "/usr/bin/bwrap"
+PYTHON = "/usr/bin/python3"
+USER_HOME = Path(pwd.getpwuid(os.getuid()).pw_dir)
+AGY = str(USER_HOME / ".local/bin/agy")
+GIT = "/usr/bin/git"
+EVENT_LOG = USER_HOME / ".local/state/agy-delegate/events.jsonl"
+# Containment pins (C0.2): constants only, never read from env or CLI. Upgrade procedure: REVALIDATE.md.
+AGY_PIN = {"sha256": "f3eb9b40b736feb411c086e41f2bb314af91470c60d4fe1973125482f983e449", "version": "1.5.25"}
+AGENTS_DIR = Path(__file__).resolve().parent / "agents"
+AGENT_PINS = {"research": {"sha256": "e943d63fbc812987f757dd7318791ca437aa77a6d3c21b19f29eb29f0a524fcb",
+                           "tools": ("read_file",)},
+              "implement": {"sha256": "cd628b6e9e79c085200f248ec5f87806c35e2d0553f03929de702078de634d09",
+                            "tools": ("read_file", "write_file", "edit_file")}}
+AGENT_KEYS = {"name", "description", "tools", "mainAgent", "subagent", "model"}
+MAX_AGENT = 8192
+MODE_NAMES = {"read-only": "research", "write": "implement"}  # wrapper --mode -> contract mode
+MODE_AGENT = {"research": "research", "implement": "implement"}
+MODE_TOOLS = {"research": frozenset({"read_file"}), "implement": frozenset({"read_file", "write_file", "edit_file"})}  # stream tool names the tripwire admits
+WORKSPACES_FILE = USER_HOME / ".config/agy-delegate/workspaces.json"
+MAX_WORKSPACES = 16_384
+WORKSPACE_MODES = {"research", "implement"}
+# A7: AGY config locations, over-matched (case-insensitive) at ANY depth. Derived from the binary's strings and live probes
+# (REVALIDATE.md). Hooks and MCP configs execute commands; agents/skills/rules/workflows define or steer the worker.
+# AGENTS.md/GEMINI.md/CLAUDE.md only inject context, but they are agent-defining text, so over-match is the default
+# (the caller's prompt carries any needed instructions). Implementation mode reuses is_agy_config() for patch rejection.
+# F5 evidence (binary strings): audit/F5-strings.txt. Workspace loaders are {.agents,_agents,.agent,_agent}/ (skills, rules,
+# workflows, plugins, agents), plus imports from .claude/.gemini/.cursor/.windsurf/.continue; top-level skills/ is NOT a loader.
+CONFIG_DIRS = frozenset({".agents", ".agent", "_agents", "_agent", ".codex"})  # the other tools are over-matched by prefix
+CONFIG_DIR_PREFIXES = (".antigravity", ".jetski", ".gemini", ".claude", ".cursor", ".windsurf", ".codeium", ".continue")
+CONFIG_FILES = frozenset({"hooks.json", "mcp_config.json", "mcp.json", ".mcp.json", "skills.json", "plugins.json",
+                          "agents.md", "agent.md", "gemini.md", "claude.md", ".clinerules"})  # .windsurfrules/.cursorrules: prefix
+
+
+def is_agy_config(rel: str) -> bool:
+    """True when any path component names an AGY config directory or the file name is a config/context file."""
+    parts = [x.casefold() for x in rel.split("/")]
+    return (any(x in CONFIG_DIRS or x.startswith(CONFIG_DIR_PREFIXES) for x in parts) or parts[-1] in CONFIG_FILES)
+
+
+# A6: runs inside the sandbox before AGY. Installs NO_NEW_PRIVS + a seccomp filter that denies execve, allows execveat only
+# when its dirfd is N and flags are AT_EMPTY_PATH (N is CLOEXEC, so the fd is gone once AGY runs), rejects x32 and any non-x86_64
+# ABI, then execs the verified /agy through that fd. Any failure exits 97 before AGY starts (containment_error).
+# ACCEPTED RESIDUAL (F2): seccomp cannot read the path pointer, and for an absolute path the kernel ignores dirfd and
+# AT_EMPTY_PATH, so execveat(N, "/abs/path", ..., AT_EMPTY_PATH) still executes ANY file. Using it needs native code already
+# running inside AGY, which already holds the token and network, so it adds no capability. The filter stops ordinary execve,
+# which is what hooks, MCP servers and shell tools use; it is not a boundary against in-process native code.
+LAUNCHER_FAIL = 97
+EXEC_DENY_LAUNCHER = r"""
+import ctypes, os, struct, sys
+N = 900
+args = sys.argv
+def die(why):
+    sys.stderr.write("exec-deny: " + why + "\n")
+    os._exit(97)
+try:
+    libc = ctypes.CDLL(None, use_errno=True)
+    fd = os.open(args[1], os.O_RDONLY | os.O_CLOEXEC)
+    os.dup2(fd, N, inheritable=False)
+    os.close(fd)
+    def i(code, jt, jf, k): return struct.pack("HBBI", code, jt, jf, k)
+    prog = b"".join([
+        i(0x20, 0, 0, 4), i(0x15, 1, 0, 0xC000003E), i(0x06, 0, 0, 0x80000000),
+        i(0x20, 0, 0, 0), i(0x35, 7, 0, 0x40000000), i(0x15, 6, 0, 59), i(0x15, 0, 4, 322),
+        i(0x20, 0, 0, 16), i(0x15, 0, 3, N), i(0x20, 0, 0, 48), i(0x15, 0, 1, 0x1000),
+        i(0x06, 0, 0, 0x7FFF0000), i(0x06, 0, 0, 0x00050001)])
+    buf = ctypes.create_string_buffer(prog)
+    class Fprog(ctypes.Structure): _fields_ = [("n", ctypes.c_ushort), ("f", ctypes.c_void_p)]
+    fp = Fprog(len(prog) // 8, ctypes.addressof(buf))
+    if libc.prctl(38, 1, 0, 0, 0) or libc.prctl(22, 2, ctypes.byref(fp)):
+        die("filter install failed")
+    if libc.prctl(21, 0, 0, 0, 0) != 2 or libc.prctl(39, 0, 0, 0, 0) != 1:
+        die("filter not active")
+    argv = [a.encode() for a in args[2:]]
+    envp = [(k + "=" + v).encode() for k, v in os.environ.items()]
+    A = lambda xs: (ctypes.c_char_p * (len(xs) + 1))(*xs, None)
+    libc.syscall(322, N, b"", A(argv), A(envp), 0x1000)
+    die("exec failed")
+except Exception as exc:
+    die(type(exc).__name__)
+"""
+
+MAX_EVENT_LINE = 8192  # Harness2 MAX_DELEGATION_LINE_BYTES
+SNAPSHOT_MAX_FILES = 20_000
+SNAPSHOT_MAX_BYTES = 256 * 1024 * 1024
+MAX_INVENTORY = 16_000
+CALLER_SESSION_ENV = {"claude-code": "CLAUDE_CODE_SESSION_ID", "codex": "CODEX_THREAD_ID"}
+PROFILES = {"agy00", "agy01"}
+ROLE_MODELS = {
+    ("agy00", "researcher"): "gemini-4-hydrogen-low",
+    ("agy00", "planner"): "gemini-4-hydrogen-xhigh",
+    ("agy00", "reviewer"): "gemini-4-hydrogen-xhigh",
+    ("agy00", "implementer"): "gemini-4-hydrogen-medium",
+    ("agy01", "researcher"): "gemini-4-hydrogen-low",
+    ("agy01", "architect"): "gemini-4-carbon-high",
+    ("agy01", "reviewer"): "gemini-4-carbon-high",
+    ("agy01", "planner"): "gemini-4-neon-high",
+    ("agy01", "implementer"): "gemini-4-hydrogen-medium",
+    ("agy01", "implementer-high"): "gemini-4-hydrogen-high",
+}
+IMPLEMENT_ROLES = {"implementer", "implementer-high"}  # valid only with --mode write, and write mode accepts only these
+PROFILE_CLASSES = {"agy00": "hydrogen-only", "agy01": "full-gemini-4"}
+PROFILE_TOKENS = {
+    "agy00": USER_HOME / ".gemini/antigravity-cli/antigravity-oauth-token",
+    "agy01": USER_HOME / ".local/share/agy01-profile/home/.gemini/antigravity-cli/antigravity-oauth-token",
+}
+DENIED = {"invalid_request", "caller_not_authorized", "worker_not_authorized", "model_not_authorized", "invalid_workspace", "subscription_not_verified", "recursion_blocked", "write_disabled", "live_disabled"}
+FAILED = {"launch_error", "containment_error", "timeout", "output_limit", "authentication", "quota", "worker_error", "invalid_response", "interrupted"}
+
+
+def no_dupes(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in out:
+            raise ValueError("duplicate key")
+        out[key] = value
+    return out
+
+
+class ContainmentError(Exception):
+    """A pin, agent or allowlist-config check failed: containment_error, nothing is launched."""
+
+
+class AllowlistMissing(Exception):
+    """No owner allowlist exists: default deny (invalid_workspace)."""
+
+
+class Unauthorized(Exception):
+    """Workspace is not authorized for the requested mode (invalid_workspace)."""
+
+
+class ToolViolation(Exception):
+    """The stream names a tool outside the mode's admitted set."""
+
+
+RUN: dict[str, Any] = {}  # per-run detail for the run record (never prompt text, file contents or tokens)
+
+
+def _open_checked(path: Path, limit: int | None = None) -> int:
+    """O_NOFOLLOW open of a regular, uid-owned file that group/other cannot write; returns the fd."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError:
+        raise ContainmentError("unopenable") from None
+    st = os.fstat(fd)
+    if (not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid() or st.st_mode & 0o022
+            or (limit is not None and st.st_size > limit)):
+        os.close(fd)
+        raise ContainmentError("unsafe file")
+    return fd
+
+
+def admit_agy() -> int:
+    """A1: hash the AGY binary over one opened fd and return that fd; the sandbox binds the fd, not the path."""
+    fd = _open_checked(AGY)
+    try:
+        digest, offset = hashlib.sha256(), 0
+        while chunk := os.pread(fd, 1 << 20, offset):
+            digest.update(chunk)
+            offset += len(chunk)
+    except OSError:
+        os.close(fd)
+        raise ContainmentError("unreadable") from None
+    RUN["agy"] = {"sha256": digest.hexdigest(), "pinned_sha256": AGY_PIN["sha256"], "pinned_version": AGY_PIN["version"]}
+    if digest.hexdigest() != AGY_PIN["sha256"] or not os.fstat(fd).st_mode & 0o100:
+        os.close(fd)
+        raise ContainmentError("agy pin mismatch")
+    return fd
+
+
+def parse_agent(data: bytes, name: str) -> dict[str, Any]:
+    """A2 strict front-matter parser (no YAML): fixed grammar, known unique keys, `tools` as a block list."""
+    try:
+        lines = data.decode("utf-8").split("\n")
+        if lines[0] != "---":
+            raise ValueError
+        out: dict[str, Any] = {}
+        key = None
+        for line in lines[1:lines.index("---", 1)]:
+            if (m := re.fullmatch(r"([A-Za-z]+): ?(.*)", line)) and not line.startswith(" "):
+                key = m[1]
+                if key in out or key not in AGENT_KEYS or (m[2] == "") != (key == "tools"):
+                    raise ValueError
+                out[key] = [] if key == "tools" else m[2]
+            elif (m := re.fullmatch(r"  - ([a-z_]+)", line)) and key == "tools":
+                out["tools"].append(m[1])
+            else:
+                raise ValueError
+        if out.get("name") != name or "tools" not in out:
+            raise ValueError
+        return out
+    except (ValueError, UnicodeError):
+        raise ContainmentError("malformed agent") from None
+
+
+def admit_agent(name: str) -> int:
+    """A2: pinned, structurally verified agent definition; returns a sealed memfd holding exactly the verified bytes."""
+    pin = AGENT_PINS.get(name)
+    path = AGENTS_DIR / name / "agent.md"
+    if pin is None or path.resolve() != path:
+        raise ContainmentError("unknown agent")
+    fd = _open_checked(path, MAX_AGENT)
+    try:
+        data = os.read(fd, MAX_AGENT + 1)
+    finally:
+        os.close(fd)
+    sha = hashlib.sha256(data).hexdigest()
+    RUN["agent"] = {"name": name, "sha256": sha, "pinned_sha256": pin["sha256"]}
+    if len(data) > MAX_AGENT or sha != pin["sha256"]:
+        raise ContainmentError("agent pin mismatch")
+    if parse_agent(data, name)["tools"] != list(pin["tools"]):
+        raise ContainmentError("agent tools differ")
+    mem = os.memfd_create("agy-delegate-agent", os.MFD_ALLOW_SEALING)
+    os.write(mem, data)
+    os.lseek(mem, 0, os.SEEK_SET)
+    fcntl.fcntl(mem, fcntl.F_ADD_SEALS, fcntl.F_SEAL_WRITE | fcntl.F_SEAL_GROW | fcntl.F_SEAL_SHRINK | fcntl.F_SEAL_SEAL)
+    return mem
+
+
+class Allowlist(dict):
+    """{canonical path: modes}; `implement_enabled` is the owner's explicit write-mode switch (I1, default off)."""
+    implement_enabled = False
+
+
+def load_allowlist() -> Allowlist:
+    """A3: strict, fail-closed parse of the owner allowlist -> {canonical path: modes}."""
+    path = WORKSPACES_FILE
+    try:
+        dfd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except FileNotFoundError:
+        raise AllowlistMissing from None
+    except OSError:
+        raise ContainmentError("unsafe allowlist directory") from None
+    try:
+        st = os.fstat(dfd)
+        if st.st_uid != os.getuid() or st.st_mode & 0o022:
+            raise ContainmentError("unsafe allowlist directory")
+        try:
+            fd = os.open(path.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=dfd)
+        except FileNotFoundError:
+            raise AllowlistMissing from None
+        except OSError:
+            raise ContainmentError("unsafe allowlist file") from None
+    finally:
+        os.close(dfd)
+    try:
+        st = os.fstat(fd)
+        if (not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid() or st.st_mode & 0o022
+                or st.st_size > MAX_WORKSPACES):
+            raise ContainmentError("unsafe allowlist file")
+        raw = os.read(fd, MAX_WORKSPACES + 1)
+    except OSError:
+        raise ContainmentError("unreadable allowlist") from None
+    finally:
+        os.close(fd)
+    try:
+        data = json.loads(raw.decode("utf-8"), object_pairs_hook=no_dupes)
+        if (not isinstance(data, dict) or set(data) - {"implement_enabled"} != {"version", "workspaces"}
+                or type(data["version"]) is not int or data["version"] != 1 or not isinstance(data["workspaces"], list)
+                or type(data.get("implement_enabled", False)) is not bool):
+            raise ValueError
+        table = Allowlist()
+        table.implement_enabled = data.get("implement_enabled", False)
+        for entry in data["workspaces"]:
+            if not isinstance(entry, dict) or set(entry) != {"path", "modes"}:
+                raise ValueError
+            ws, modes = entry["path"], entry["modes"]
+            if (not isinstance(ws, str) or not ws.startswith("/") or ws == "/" or "\0" in ws or ws in table
+                    or os.path.realpath(ws) != ws or not isinstance(modes, list) or not modes
+                    or any(not isinstance(m, str) or m not in WORKSPACE_MODES for m in modes)
+                    or len(set(modes)) != len(modes)):
+                raise ValueError
+            table[ws] = set(modes)
+        return table
+    except (ValueError, UnicodeError, RecursionError):
+        raise ContainmentError("invalid allowlist") from None
+
+
+def scan_tools(events: list[Any], allowed: frozenset[str]) -> tuple[dict[str, int], bool]:
+    """A4 tripwire: walk every JSON object; any tool name outside `allowed`, or an unreadable one, is a violation."""
+    counts: dict[str, int] = {}
+    bad = False
+    stack: list[Any] = list(events)
+    while stack:
+        node = stack.pop()
+        if isinstance(node, list):
+            stack.extend(node)
+        elif isinstance(node, dict):
+            names = [v for k, v in node.items() if k == "tool_name"]
+            info = node.get("tool_info")
+            if "tool_info" in node:
+                names.append(info.get("name") if isinstance(info, dict) else None)
+            if node.get("step_type") == "tool" and "tool_name" not in node:
+                names.append(None)
+            names = [n for i, n in enumerate(names) if n not in names[:i]]  # one tool step names itself twice: count it once
+            for name in names:
+                if not isinstance(name, str) or name not in allowed:
+                    bad = True
+                label = name if isinstance(name, str) and re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", name) else "<invalid>"
+                if label in counts or len(counts) < 32:
+                    counts[label] = counts.get(label, 0) + 1
+            stack.extend(node.values())
+    return counts, bad
+
+
+
+def record_tripwire(raw: bytes, allowed: frozenset[str]) -> bool:
+    """F3: best-effort tripwire over whatever stream was captured (error, timeout, limit, interrupt paths too).
+    Lines that do not parse (a truncated tail, duplicate keys) are skipped: on these paths the answer is already discarded."""
+    events, skipped = [], 0
+    for line in raw.splitlines():
+        if not line.strip():
+            continue  # blank separator lines are not malformed events
+        try:
+            events.append(json.loads(line, object_pairs_hook=no_dupes))
+        except (ValueError, RecursionError):
+            skipped += 1
+    RUN["tool_counts"], violated = scan_tools(events, allowed)
+    RUN["tripwire"] = "violation" if violated else "partial" if skipped else "clean"
+    RUN["skipped_lines"] = skipped
+    return violated
+
+
+def persist_event(event: dict[str, Any]) -> None:
+    """Append the event as one JSON line to the private local log; never raises."""
+    try:
+        override = os.environ.get("AGY_DELEGATE_EVENT_LOG")
+        path = Path(override) if override else EVENT_LOG
+        line = (json.dumps(event, separators=(",", ":")) + "\n").encode("utf-8")
+        if not path.is_absolute() or len(line) > MAX_EVENT_LINE:
+            raise ValueError("unusable event log")
+        os.makedirs(path.parent, mode=0o700, exist_ok=True)
+        dfd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            dst = os.fstat(dfd)
+            if dst.st_uid != os.getuid() or dst.st_mode & 0o077:
+                raise ValueError("unsafe event directory")
+            # O_NONBLOCK: a FIFO planted at the log path must fail fast, never hang the delegate
+            fd = os.open(path.name, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK,
+                         0o600, dir_fd=dfd)
+            try:
+                st = os.fstat(fd)
+                if not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid() or st.st_nlink != 1:
+                    raise ValueError("unsafe event file")
+                for attempt in range(100):  # bounded: about one second
+                    try:
+                        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        break
+                    except BlockingIOError:
+                        if attempt == 99:
+                            raise
+                        time.sleep(0.01)
+                if os.write(fd, line) != len(line):
+                    raise OSError("short write")
+            finally:
+                os.close(fd)
+        finally:
+            os.close(dfd)
+    except (OSError, ValueError):
+        sys.stderr.write("agy-delegate: warning: event not persisted\n")
+
+
+def persist_run(event: dict[str, Any]) -> None:
+    """Write the per-run record next to the event log; never raises. Holds no prompt, file content or token."""
+    try:
+        override = os.environ.get("AGY_DELEGATE_EVENT_LOG")
+        base = (Path(override) if override else EVENT_LOG).parent
+        if not base.is_absolute():
+            raise ValueError("unusable run directory")
+        record = {
+            "schema_version": 1, "execution_id": event["execution_id"], "mode": RUN.get("mode"),
+            "started_at": event["started_at"], "agy": RUN.get("agy"), "agent": RUN.get("agent"),
+            "workspace_authorization": RUN.get("workspace", {"result": "not_evaluated", "key": None}),
+            "snapshot_revision": RUN.get("snapshot_revision"), "config_excluded": RUN.get("config_excluded"),
+            "exec_deny": "seccomp-launcher", "tool_counts": RUN.get("tool_counts", {}),
+            "tripwire": RUN.get("tripwire", "not_evaluated"), "skipped_lines": RUN.get("skipped_lines", 0), "outcome": event["outcome"],
+            "failure_class": event["failure_class"],
+        }
+        if RUN.get("mode") == "implement":
+            record["implement"] = RUN.get("implement")
+        line = (json.dumps(record, separators=(",", ":")) + "\n").encode("utf-8")
+        os.makedirs(base, mode=0o700, exist_ok=True)
+        bfd = os.open(base, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            st = os.fstat(bfd)
+            if st.st_uid != os.getuid() or st.st_mode & 0o077:
+                raise ValueError("unsafe state directory")
+            try:
+                os.mkdir("runs", 0o700, dir_fd=bfd)
+            except FileExistsError:
+                pass
+            dfd = os.open("runs", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=bfd)
+        finally:
+            os.close(bfd)
+        try:
+            st = os.fstat(dfd)
+            if st.st_uid != os.getuid() or st.st_mode & 0o077:
+                raise ValueError("unsafe run directory")
+            fd = os.open(f"{event['execution_id']}.json", os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+                         0o600, dir_fd=dfd)
+            try:
+                if os.write(fd, line) != len(line):
+                    raise OSError("short write")
+            finally:
+                os.close(fd)
+        finally:
+            os.close(dfd)
+    except (OSError, ValueError, KeyError):
+        sys.stderr.write("agy-delegate: warning: run record not persisted\n")
+
+
+EMITTED: list[bool] = [False]  # one envelope per run, even if an interrupt lands after emit()
+
+
+def emit(event: dict[str, Any], status: int, result: dict[str, Any] | None = None) -> int:
+    EMITTED[0] = True
+    envelope = {"event": event, "result": result or {"status": "denied" if event["outcome"] == "denied" else "error"}}
+    sys.stdout.write(json.dumps(envelope, separators=(",", ":")) + "\n")
+    sys.stdout.flush()
+    if event["run_mode"] == "live":
+        persist_event(event)
+        persist_run(event)
+    return status
+
+
+def new_event(args: argparse.Namespace, started: str, execution_id: str, outcome: str, failure: str | None, duration: int) -> dict[str, Any]:
+    return {
+        "schema_version": 1, "event_type": "agy.delegate.completed", "execution_id": execution_id,
+        "parent_session_id": args.parent_session_id, "caller": args.caller if args.caller in {"codex", "claude-code"} else None,
+        "run_mode": "live" if args.live else "offline_fixture", "worker_profile": args.worker if args.worker in PROFILES else None,
+        "requested_model": args.model if args.model in ROLE_MODELS.values() else None,
+        "observed_model": None, "started_at": started, "duration_ms": duration,
+        "outcome": outcome, "timed_out": failure == "timeout", "failure_class": failure,
+        "tokens": {"input": None, "output": None, "total": None, "source": None},
+    }
+
+
+class SafeParser(argparse.ArgumentParser):
+    def error(self, message: str) -> None:
+        raise ValueError("invalid arguments")
+
+
+def parser() -> argparse.ArgumentParser:
+    p = SafeParser(description="Bounded read-only AGY delegation.", allow_abbrev=False)
+    p.add_argument("--offline-fixture", action="store_true")
+    p.add_argument("--caller")
+    p.add_argument("--parent-session-id")
+    p.add_argument("--worker")
+    p.add_argument("--role")
+    p.add_argument("--model")
+    p.add_argument("--workspace")
+    p.add_argument("--prompt-file")
+    p.add_argument("--timeout", type=int, default=DEFAULT_TIMEOUT)
+    p.add_argument("--max-output-chars", type=int, default=4000)
+    p.add_argument("--live", action="store_true")
+    p.add_argument("--mode", choices=("read-only", "write"), default="read-only")
+    p.add_argument("--self-check", action="store_true")
+    p.add_argument("--contract-file")
+    p.add_argument("--verify-run")
+    return p
+
+
+def fail(event_args: argparse.Namespace, start: float, started: str, eid: str, category: str, code: int = 2) -> int:
+    outcome = "denied" if category in DENIED else "failure"
+    event = new_event(event_args, started, eid, outcome, category, int((time.monotonic() - start) * 1000))
+    return emit(event, code)
+
+
+def load_policy() -> dict[str, Any]:
+    # Fixture subscription flags and identities authorize only synthetic runs, never a real account.
+    if POLICY.is_symlink():
+        raise ValueError("invalid policy")
+    fd = os.open(POLICY, os.O_RDONLY | os.O_NONBLOCK | getattr(os, "O_NOFOLLOW", 0))
+    st = os.fstat(fd)
+    if not stat.S_ISREG(st.st_mode) or st.st_size > MAX_POLICY:
+        os.close(fd)
+        raise ValueError("invalid policy")
+    with os.fdopen(fd, "rb") as policy_file:
+        raw = policy_file.read(MAX_POLICY + 1)
+    if len(raw) > MAX_POLICY:
+        raise ValueError("invalid policy")
+    data = json.loads(raw.decode("utf-8"), object_pairs_hook=no_dupes)
+    if (not isinstance(data, dict) or set(data) != {"version", "callers", "profiles"}
+            or type(data["version"]) is not int or data["version"] != 1
+            or not isinstance(data["callers"], list) or not all(isinstance(x, str) for x in data["callers"])
+            or not isinstance(data["profiles"], dict)):
+        raise ValueError("invalid policy")
+    expected_profiles = {
+        "agy00": ("hydrogen-only", "synthetic-agy00-hydrogen-only"),
+        "agy01": ("full-gemini-4", "synthetic-agy01-full-gemini-4"),
+    }
+    for profile, profile_data in data["profiles"].items():
+        if (profile not in PROFILES or not isinstance(profile_data, dict) or
+                set(profile_data) != {"account_class", "fixture_identity", "subscription_verified", "roles"} or
+                (profile_data.get("account_class"), profile_data.get("fixture_identity")) != expected_profiles.get(profile) or
+                type(profile_data.get("subscription_verified")) is not bool or
+                profile_data.get("subscription_verified") is not True or
+                not isinstance(profile_data.get("roles"), dict)):
+            raise ValueError("invalid profile policy")
+        roles = profile_data["roles"]
+        for role, models in roles.items():
+            if (not isinstance(models, list) or not models or
+                    any(not isinstance(model, str) or ROLE_MODELS.get((profile, role)) != model for model in models)):
+                raise ValueError("profile policy exceeds approved role pins")
+    return data
+
+
+def valid_workspace(value: str, *, live: bool = False, content: bool = True) -> bool:
+    try:
+        requested = Path(value)
+        if requested.is_symlink():
+            return False
+        resolved = requested.resolve(strict=True)
+        if live and (requested.absolute() != resolved or
+                     not (USER_HOME in resolved.parents or Path("/tmp") in resolved.parents)):
+            return False
+        if not live and (WORKSPACE.is_symlink() or FIXTURES.is_symlink() or
+                         requested.absolute() != WORKSPACE.resolve(strict=True) or
+                         resolved != WORKSPACE.resolve(strict=True)):
+            return False
+        if not resolved.is_dir() or (live and resolved in {Path("/"), Path("/home"), Path("/mnt"),
+                                                          Path("/media"), Path("/run"), Path("/tmp"),
+                                                          Path("/etc"), Path("/var"), USER_HOME, USER_HOME / ".local",
+                                                          USER_HOME / ".local/share", USER_HOME / ".config"}):
+            return False
+        if live and any(path == resolved or path in resolved.parents for path in (
+                USER_HOME / ".codex", USER_HOME / ".claude", USER_HOME / ".gemini", USER_HOME / ".ssh",
+                USER_HOME / ".aws", USER_HOME / ".azure", USER_HOME / ".local/share/agy01-profile",
+                USER_HOME / ".local/share/agy02-profile")):
+            return False
+        if not content:
+            return True
+        if live and (resolved / ".gemini").exists():
+            return False
+        for path in resolved.rglob("*"):
+            st = path.lstat()
+            if live and is_agy_config(path.relative_to(resolved).as_posix()):
+                return False
+            if (path.is_symlink() or not (stat.S_ISDIR(st.st_mode) or stat.S_ISREG(st.st_mode)) or
+                    (live and stat.S_ISREG(st.st_mode) and st.st_nlink != 1)):
+                return False
+        return True
+    except (OSError, RuntimeError):
+        return False
+
+
+class SnapshotError(Exception):
+    """Git snapshot refused or failed; the workspace is denied."""
+
+
+class SnapshotTimeout(SnapshotError):
+    pass
+
+
+# Git never runs a program from the repository's own config here: no hooks/fsmonitor, no transport commands
+# (lazy fetch of a promisor repo is additionally refused up front, see git_snapshot).
+GIT_ENV = {"PATH": "/usr/bin", "LANG": "C.UTF-8", "HOME": "/nonexistent", "GIT_CONFIG_NOSYSTEM": "1",
+           "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_TERMINAL_PROMPT": "0", "GIT_NO_REPLACE_OBJECTS": "1",
+           "GIT_OPTIONAL_LOCKS": "0", "GIT_ATTR_NOSYSTEM": "1", "GIT_SSH_COMMAND": "/bin/false",
+           "GIT_ALLOW_PROTOCOL": "", "GIT_NO_LAZY_FETCH": "1"}
+GIT_FLAGS = [GIT, "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-c", "protocol.allow=never",
+             "-c", "core.sshCommand=/bin/false", "-c", "credential.helper=", "-c", "safe.bareRepository=explicit",
+             "-c", "core.attributesFile=/dev/null"]
+# Git call sites (F1): _git and the cat-file Popen in git_snapshot run in the owner's own work tree (trusted .git).
+# git_apply is the only git that touches an exported, attacker-shaped tree: it never discovers a repository there.
+
+
+def _git(workspace: Path, deadline: float, *argv: str, ok: tuple[int, ...] = (0,)) -> bytes:
+    try:
+        done = subprocess.run([*GIT_FLAGS, *argv], cwd=workspace, env=GIT_ENV, stdin=subprocess.DEVNULL,
+                              capture_output=True, timeout=max(0.01, deadline - time.monotonic()))
+    except subprocess.TimeoutExpired:
+        raise SnapshotTimeout from None
+    except OSError as exc:
+        raise SnapshotError("git unavailable") from exc
+    if done.returncode not in ok:
+        raise SnapshotError("git failed")
+    return done.stdout
+
+
+class NotEligible(Exception):
+    """The work tree cannot be proven to own the repository git reports: use the strict non-git path."""
+
+
+GIT_META_MAX_ENTRIES = 300_000
+
+
+def walk_git_metadata(roots: set[Path], deadline: float) -> None:
+    """lstat-walk the repository metadata dirs; any symlink or special file means its location is not trustworthy."""
+    seen = 0
+    for root in roots:
+        pending = [root]
+        while pending:
+            try:
+                with os.scandir(pending.pop()) as entries:
+                    for entry in entries:
+                        seen += 1
+                        if seen > GIT_META_MAX_ENTRIES or (seen % 1024 == 0 and time.monotonic() > deadline):
+                            raise NotEligible("repository metadata walk bound exceeded")
+                        if entry.is_symlink():
+                            raise NotEligible("symlink inside repository metadata")
+                        if entry.is_dir(follow_symlinks=False):
+                            pending.append(Path(entry.path))
+                        elif not entry.is_file(follow_symlinks=False):
+                            raise NotEligible("special file inside repository metadata")
+            except OSError:
+                raise NotEligible("unreadable repository metadata") from None
+
+
+def check_identity(top: Path, gitdir: Path, common: Path, deadline: float) -> None:
+    """Bind the repository git reports (`gitdir`, `common`) to the work tree `top`, or raise NotEligible."""
+    top = top.resolve()
+    dotgit = top / ".git"
+    try:
+        if dotgit.is_symlink():
+            raise NotEligible("symlinked .git")
+        if dotgit.is_dir():
+            if gitdir != dotgit or common != dotgit:  # e.g. a planted `commondir` file or foreign HEAD
+                raise NotEligible("repository is not the work tree's own .git")
+        else:
+            raw = dotgit.read_bytes()[:4096].decode("utf-8").strip()
+            if not dotgit.is_file() or not raw.startswith("gitdir: "):
+                raise NotEligible("bad gitfile")
+            admin = (top / raw[8:].strip()).resolve(strict=True)
+            # a linked worktree: <common>/worktrees/<name>, pointing back at exactly this .git file
+            back = Path((admin / "gitdir").read_text(encoding="utf-8").strip()).resolve(strict=True)
+            declared = (admin / (admin / "commondir").read_text(encoding="utf-8").strip()).resolve(strict=True)
+            if (admin.parent.name != "worktrees" or admin.parent.parent != declared or back != dotgit
+                    or gitdir != admin or common != declared or not (declared / "HEAD").is_file()):
+                raise NotEligible("foreign gitdir")
+        for repo in {gitdir, common}:
+            for name in ("alternates", "http-alternates"):
+                if os.path.lexists(repo / "objects/info" / name):
+                    raise NotEligible("alternate object store")
+        walk_git_metadata({gitdir, common}, deadline)
+    except (OSError, UnicodeError):
+        raise NotEligible("unverifiable gitdir") from None
+
+
+class BadRevision(SnapshotError):
+    """The requested base revision is not a commit of the repository."""
+
+
+def git_snapshot(workspace: Path, deadline: float, cleanup: list[Any], authorize: Any = None, *,
+                 revision: str | None = None, dest_dir: Path | None = None, keep_exec: bool = False) -> tuple[Path, str, int] | None:
+    """Materialize regular files of the committed HEAD tree (or the verified commit `revision`) into a private dir.
+
+    `dest_dir` (new, created 0700) replaces the private /tmp dir; `keep_exec` keeps the 100755 bit as 0700.
+
+    Returns None when `workspace` is not inside a git work tree or cannot be proven to own its repository.
+    Raises SnapshotError once eligibility has passed and anything then fails.
+    """
+    try:
+        head = _git(workspace, deadline, "rev-parse", "--is-inside-work-tree", "--show-toplevel", "--show-prefix", "HEAD")
+    except SnapshotTimeout:
+        raise
+    except SnapshotError:
+        return None  # not a (usable) work tree: caller applies the strict non-git checks
+    lines = head.decode("utf-8", "replace").split("\n")
+    if len(lines) != 5 or lines[0] != "true" or not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", lines[3]):
+        return None
+    toplevel, prefix, sha = lines[1], lines[2], lines[3]
+    RUN["head_revision"] = sha
+    try:
+        # Eligibility: any failure here means "behave like a non-git directory" (strict checks, no git object reads).
+        if (Path(toplevel) / prefix).resolve() != workspace.resolve():
+            raise NotEligible("work tree mismatch")
+        ids = _git(workspace, deadline, "rev-parse", "--path-format=absolute", "--absolute-git-dir", "--git-common-dir")
+        gitdir, common = (Path(x).resolve(strict=True) for x in ids.decode("utf-8").splitlines())
+        check_identity(Path(toplevel), gitdir, common, deadline)
+        promisor = _git(workspace, deadline, "config", "--local", "--get-regexp",
+                        r"^(extensions\.partialclone|remote\..*\.(promisor|partialclonefilter))$", ok=(0, 1))
+        if promisor.strip():
+            raise NotEligible("promisor repository")  # missing objects would trigger a lazy fetch
+    except (NotEligible, SnapshotError, OSError, ValueError) as exc:
+        if isinstance(exc, SnapshotTimeout):
+            raise
+        return None
+    if authorize is not None:
+        authorize(str(Path(toplevel).resolve()))  # A3: the repo top-level is the key; nothing is exported before this
+    if revision is not None:  # I3: the object must be a commit whose id is exactly the requested one
+        try:
+            got = _git(workspace, deadline, "rev-parse", "--verify", "--end-of-options", revision + "^{commit}")
+        except SnapshotTimeout:
+            raise
+        except SnapshotError:
+            raise BadRevision("not a commit") from None
+        if got.decode("ascii", "replace").strip() != revision:
+            raise BadRevision("not a commit")
+        sha = revision
+    listing = _git(workspace, deadline, "ls-tree", "-r", "-z", sha)
+    entries: list[tuple[str, str]] = []
+    excluded = 0
+    for record in listing.split(b"\0"):
+        if not record:
+            continue
+        meta, _, raw_path = record.partition(b"\t")
+        fields = meta.split(b" ")
+        if len(fields) != 3:
+            raise SnapshotError("bad tree entry")
+        if fields[0] not in (b"100644", b"100755") or fields[1] != b"blob":
+            continue  # symlinks (120000), gitlinks (160000) and anything else are never materialized
+        try:
+            rel = raw_path.decode("utf-8")
+        except UnicodeError:
+            raise SnapshotError("bad path") from None
+        parts = rel.split("/")
+        if (not rel or rel.startswith("/") or "\0" in rel or any(x in ("", ".", "..") or x.lower() == ".git" for x in parts)):
+            raise SnapshotError("bad path")
+        if is_agy_config(rel):
+            excluded += 1
+            continue
+        entries.append((rel, fields[2].decode("ascii"), fields[0]))
+        if len(entries) > SNAPSHOT_MAX_FILES:
+            raise SnapshotError("too many files")
+    RUN["config_excluded"] = excluded
+    try:
+        if dest_dir is None:
+            dest = Path(tempfile.mkdtemp(prefix="agy-snapshot-", dir="/tmp"))
+            cleanup.append(lambda: shutil.rmtree(dest, ignore_errors=True))
+        else:
+            os.mkdir(dest_dir, 0o700)
+            dest = dest_dir
+        wanted = os.memfd_create("agy-snapshot-oids")
+        try:
+            os.write(wanted, "".join(f"{oid}\n" for _, oid, _m in entries).encode("ascii"))
+            os.lseek(wanted, 0, os.SEEK_SET)
+            proc = subprocess.Popen([*GIT_FLAGS, "cat-file", "--batch"],
+                                    cwd=workspace, env=GIT_ENV, stdin=wanted, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        finally:
+            os.close(wanted)
+    except OSError as exc:
+        raise SnapshotError("snapshot setup failed") from exc
+    expired = threading.Timer(max(0.01, deadline - time.monotonic()), proc.kill)
+    expired.start()
+    made = {dest}
+    total = 0
+    try:
+        for rel, oid, kind in entries:
+            header = proc.stdout.readline().split()
+            if len(header) != 3 or header[0].decode("ascii", "replace") != oid or header[1] != b"blob":
+                raise SnapshotError("bad object")
+            size = int(header[2])
+            total += size
+            if total > SNAPSHOT_MAX_BYTES:
+                raise SnapshotError("snapshot too large")
+            data = proc.stdout.read(size)
+            if len(data) != size or proc.stdout.read(1) != b"\n":
+                raise SnapshotError("truncated object")
+            target = dest / rel
+            for parent in reversed([q for q in target.parents if dest in q.parents]):
+                if parent not in made:
+                    os.mkdir(parent, 0o700)
+                    made.add(parent)
+            fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+                         0o700 if keep_exec and kind == b"100755" else 0o600)
+            with os.fdopen(fd, "wb") as out:
+                out.write(data)
+    except (OSError, ValueError, SnapshotError) as exc:
+        if time.monotonic() >= deadline:
+            raise SnapshotTimeout from None
+        if isinstance(exc, SnapshotError):
+            raise
+        raise SnapshotError("snapshot write failed") from exc
+    finally:
+        expired.cancel()
+        proc.kill()
+        proc.wait()
+        proc.stdout.close()
+    return dest, sha, len(entries)
+
+
+def workspace_inventory(root: Path, sha: str | None, snapshot: bool, excluded: int = 0) -> tuple[str, dict[str, Any]]:
+    """Bounded sorted list of regular files so the worker, which cannot list directories, can name them."""
+    files = sorted(os.path.relpath(os.path.join(d, f), root).encode("utf-8", "replace").decode("utf-8")
+                   for d, _, names in os.walk(root) for f in names)
+    shown, used = 0, 0
+    for name in files:
+        if used + len(name) + 1 > MAX_INVENTORY:
+            break
+        used += len(name) + 1
+        shown += 1
+    note = ("Workspace files are read with read_file at /workspace/<path>; no listing or search tool exists."
+            + (f" The workspace is a snapshot of git commit {sha}; uncommitted and untracked changes are not included."
+               if snapshot else "")
+            + (f" {excluded} AGY config/context path(s) were excluded from the snapshot." if excluded else "")
+            + "\nFiles:\n" + "\n".join(files[:shown]))
+    if shown < len(files):
+        note += f"\ntruncated: {len(files) - shown} more files"
+    return note, {"snapshot_revision": sha, "uncommitted_changes_excluded": snapshot,
+                  "files": len(files), "inventory_truncated": shown < len(files), "config_excluded": excluded}
+
+
+def live_profile_ready(worker: str, role: str, model: str) -> tuple[Path | None, str | None]:
+    """Validate a fixed existing consumer OAuth profile and its exact model grant."""
+    token = PROFILE_TOKENS[worker]
+    try:
+        fd = os.open(token, os.O_RDONLY | os.O_NONBLOCK | getattr(os, "O_NOFOLLOW", 0))
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid() or st.st_mode & 0o077 or not 1 <= st.st_size <= MAX_POLICY:
+            os.close(fd)
+            return None, "authentication"
+        with os.fdopen(fd, "rb") as token_file:
+            raw = token_file.read(MAX_POLICY + 1)
+        auth = json.loads(raw.decode("utf-8"), object_pairs_hook=no_dupes)
+        credentials = auth.get("token") if isinstance(auth, dict) else None
+        if (not isinstance(auth, dict) or auth.get("auth_method") != "consumer" or
+                not isinstance(auth.get("id_token_email"), str) or not isinstance(credentials, dict) or
+                not isinstance(credentials.get("access_token"), str) or
+                not isinstance(credentials.get("refresh_token"), str)):
+            return None, "authentication"
+        profile_file = token.parents[1] / "config/account_profile.json"
+        if worker == "agy00" and not profile_file.exists():
+            account_class, account_id, allowed = "hydrogen-only", "agy00", None
+        else:
+            fd = os.open(profile_file, os.O_RDONLY | os.O_NONBLOCK | getattr(os, "O_NOFOLLOW", 0))
+            st = os.fstat(fd)
+            if (not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid() or st.st_mode & 0o022 or
+                    st.st_size > MAX_POLICY):
+                os.close(fd)
+                return None, "worker_not_authorized"
+            with os.fdopen(fd, "rb") as profile_file_handle:
+                profile = json.loads(profile_file_handle.read(MAX_POLICY + 1).decode("utf-8"), object_pairs_hook=no_dupes)
+            if not isinstance(profile, dict):
+                return None, "worker_not_authorized"
+            account_class, account_id, allowed = profile.get("account_class"), profile.get("account_id"), profile.get("allowed_models")
+        if (account_class != PROFILE_CLASSES[worker] or account_id != worker or ROLE_MODELS.get((worker, role)) != model or
+                (allowed is not None and (not isinstance(allowed, list) or model not in allowed))):
+            return None, "model_not_authorized"
+        return token, None
+    except (OSError, ValueError, TypeError, KeyError, json.JSONDecodeError, RecursionError):
+        return None, "authentication"
+
+
+def live_command(token: Path, workspace: Path, model: str, agent: str, agy_fd: int, agent_fd: int,
+                 writable: bool = False) -> list[str]:
+    """`writable` (implementation edit phase) binds the work tree read-write and drops only the write_file deny."""
+    deny = ["command(*)", "mcp(*)", "read_url(*)", "read_file(/tmp/home/.gemini/antigravity-cli/antigravity-oauth-token)"]
+    settings = json.dumps({"useG1Credits": False, "permissions": {"deny": deny if writable else ["write_file(*)", *deny]}},
+                          separators=(",", ":"))
+    bwrap = [BWRAP, "--unshare-user", "--disable-userns", "--assert-userns-disabled", "--info-fd", "{info_fd}",
+             "--unshare-all", "--share-net", "--die-with-parent", "--new-session", "--clearenv",
+             "--cap-drop", "ALL", "--setenv", "HOME", "/tmp/home", "--setenv", "XDG_CONFIG_HOME", "/tmp/home/.config",
+             "--setenv", "XDG_DATA_HOME", "/tmp/home/.local/share", "--setenv", "XDG_STATE_HOME", "/tmp/home/.local/state",
+             "--setenv", "XDG_CACHE_HOME", "/tmp/home/.cache", "--setenv", "PATH", "/usr/bin", "--setenv", "LANG", "C.UTF-8",
+             "--setenv", "AGY_CLI_FORCE_FILE_TOKEN_STORAGE", "1", "--setenv", "BROWSER", "/bin/false",
+             "--setenv", "AGY_DELEGATE_ACTIVE", "1", "--setenv", "AGY_DELEGATE_DEPTH", "1", "--setenv", "CODEX_DELEGATE_ACTIVE", "1",
+             "--ro-bind", "/usr", "/usr", "--symlink", "usr/bin", "/bin", "--symlink", "usr/lib", "/lib",
+             "--symlink", "usr/lib64", "/lib64", "--tmpfs", "/usr/local", "--proc", "/proc", "--dev", "/dev",
+             "--size", "134217728", "--tmpfs", "/dev/shm",  # cap /dev/shm: --dev leaves it unbounded; size cap (not ro): AGY may need shm
+             "--dir", "/etc", "--dir", "/etc/ssl", "--ro-bind", "/etc/ssl/certs", "/etc/ssl/certs",
+             "--size", "134217728", "--tmpfs", "/tmp", "--dir", "/tmp/home", "--dir", "/tmp/home/.gemini",
+             "--dir", "/tmp/home/.gemini/antigravity-cli", "--ro-bind", str(token),
+             "/tmp/home/.gemini/antigravity-cli/antigravity-oauth-token", "--bind" if writable else "--ro-bind", str(workspace), "/workspace",
+             "--ro-bind-fd", str(agy_fd), "/agy",
+             "--ro-bind-data", str(agent_fd), f"/tmp/home/.gemini/config/agents/{agent}/agent.md",
+             "--chdir", "/workspace", PYTHON, "-I", "-c", EXEC_DENY_LAUNCHER, "/agy", "/agy", "--model", model, "--agent", agent,
+             "--disable-slash-commands", "--input-format", "stream-json", "--output-format", "stream-json", "--settings", settings]
+    helper = Path(__file__).resolve().with_name("live-network.py")
+    return [PYTHON, "-I", str(helper), "{info_fd}", *bwrap]
+
+
+def parse_live_output(raw: bytes, max_chars: int, allowed: frozenset[str] | None = None) -> tuple[str | None, dict[str, Any] | None, str | None]:
+    try:
+        events = [json.loads(line, object_pairs_hook=no_dupes) for line in raw.splitlines() if line.strip()]
+        if allowed is not None:
+            RUN["tool_counts"], violated = scan_tools(events, allowed)
+            RUN["tripwire"] = "violation" if violated else "clean"
+            if violated:
+                return None, None, "containment_error"
+        results = [item["result"] for item in events if isinstance(item, dict) and item.get("event") == "result"
+                   and isinstance(item.get("result"), dict)]
+        if len(results) != 1 or results[0].get("status") != "SUCCESS":
+            raise ValueError("missing successful result")
+        result = results[0]
+        response, usage = result.get("response"), result.get("usage")
+        if not isinstance(response, str):
+            raise ValueError("invalid response")
+        if len(response) > max_chars:
+            return None, None, "output_limit"
+        tokens: dict[str, Any] = {"input": None, "output": None, "total": None, "source": None}
+        if usage is not None:
+            if not isinstance(usage, dict):
+                raise ValueError("invalid usage")
+            for field, key in (("input", "input_tokens"), ("output", "output_tokens"), ("total", "total_tokens")):
+                value = usage.get(key)
+                if value is not None and (type(value) is not int or value < 0 or value > 2**53 - 1):
+                    raise ValueError("invalid usage")
+                tokens[field] = value
+            if any(tokens[key] is not None for key in ("input", "output", "total")):
+                tokens["source"] = "worker_runtime"
+        return response, tokens, None
+    except (UnicodeError, json.JSONDecodeError, ValueError, TypeError, KeyError, RecursionError):
+        return None, None, "invalid_response"
+
+
+def _live_pgroup_pids(pgid: int) -> list[int]:
+    """Return non-zombie PIDs currently belonging to process group `pgid`."""
+    proc_root = Path("/proc")
+    if not proc_root.is_dir():
+        try:
+            os.killpg(pgid, 0)
+            return [pgid]
+        except OSError:
+            return []
+
+    alive: list[int] = []
+    try:
+        entries = os.listdir("/proc")
+    except OSError:
+        return alive
+    for name in entries:
+        if not name.isdigit():
+            continue
+        try:
+            stat_text = Path(f"/proc/{name}/stat").read_text(encoding="ascii", errors="ignore")
+        except OSError:
+            continue
+        rparen = stat_text.rfind(")")
+        if rparen == -1:
+            continue
+        rest = stat_text[rparen + 2 :].split()
+        if len(rest) < 3:
+            continue
+        state = rest[0]
+        try:
+            pgrp = int(rest[2])
+        except ValueError:
+            continue
+        if pgrp == pgid and state != "Z":
+            alive.append(int(name))
+    return alive
+
+def _leader_exited_without_reap(pid: int) -> bool:
+    """Check if child `pid` has exited WITHOUT reaping it, keeping `pgid` pinned."""
+    if hasattr(os, "waitid"):
+        try:
+            res = os.waitid(os.P_PID, pid, os.WEXITED | os.WNOHANG | os.WNOWAIT)
+            return res is not None
+        except ChildProcessError:
+            return True
+    return False
+
+def _terminate_process_group(
+    proc: subprocess.Popen[Any],
+    *,
+    grace_seconds: float = CLEANUP_GRACE_SECONDS,
+    kill_wait_seconds: float = CLEANUP_KILL_WAIT_SECONDS,
+) -> bool:
+    """Terminate entire process group while leader remains unreaped (zero PGID reuse race)."""
+    pgid = proc.pid
+    escalated = False
+
+    try:
+        os.killpg(pgid, signal.SIGTERM)
+    except (ProcessLookupError, OSError):
+        pass
+
+    grace_deadline = time.monotonic() + grace_seconds
+    while time.monotonic() < grace_deadline:
+        if not _live_pgroup_pids(pgid):
+            break
+        time.sleep(min(0.05, max(0.01, grace_deadline - time.monotonic())))
+
+    if _live_pgroup_pids(pgid):
+        escalated = True
+        try:
+            os.killpg(pgid, signal.SIGKILL)
+        except (ProcessLookupError, OSError):
+            pass
+        kill_deadline = time.monotonic() + kill_wait_seconds
+        while time.monotonic() < kill_deadline:
+            if not _live_pgroup_pids(pgid):
+                break
+            time.sleep(min(0.05, max(0.01, kill_deadline - time.monotonic())))
+
+    return escalated
+
+
+def terminate(proc: subprocess.Popen[bytes]) -> bool:
+    _terminate_process_group(proc)
+    try:
+        proc.wait(timeout=0.2)
+        return True
+    except subprocess.TimeoutExpired:
+        pass
+    try:
+        os.killpg(proc.pid, signal.SIGKILL)
+    except (ProcessLookupError, OSError):
+        pass
+    try:
+        proc.wait(timeout=1)
+    except subprocess.TimeoutExpired:
+        return False
+    return True
+
+
+def run_bounded(cmd: list[str], prompt: bytes, timeout: int, max_chars: int, *,
+                live: bool = False, workspace: Path | None = None, capture_limit: int = MAX_CAPTURE) -> tuple[str | None, str | None, int, dict[str, Any] | None]:
+    env = {"PATH": "/usr/bin", "LANG": "C.UTF-8"}
+    try:
+        prompt_fd = os.memfd_create("agy-delegate-prompt", os.MFD_ALLOW_SEALING)
+        if os.write(prompt_fd, prompt) != len(prompt):
+            os.close(prompt_fd)
+            return None, "containment_error", 0, None
+        os.lseek(prompt_fd, 0, os.SEEK_SET)
+        fcntl.fcntl(prompt_fd, fcntl.F_ADD_SEALS,
+                    fcntl.F_SEAL_WRITE | fcntl.F_SEAL_GROW | fcntl.F_SEAL_SHRINK | fcntl.F_SEAL_SEAL)
+    except OSError:
+        if "prompt_fd" in locals():
+            os.close(prompt_fd)
+        return None, "containment_error", 0, None
+    start = time.monotonic()
+    info_read, info_write = os.pipe()
+    proc: subprocess.Popen[bytes] | None = None
+    try:
+        extra_fds = [int(cmd[i + 1]) for i, a in enumerate(cmd) if live and a in ("--ro-bind-fd", "--ro-bind-data")]
+        if live:
+            launch_cmd = [str(info_write) if arg == "{info_fd}" else arg for arg in cmd]
+        else:
+            launch_cmd = [*cmd[:-2], "--unshare-user", "--disable-userns", "--assert-userns-disabled",
+                          "--info-fd", str(info_write), *cmd[-2:]]
+        proc = subprocess.Popen(launch_cmd, stdin=prompt_fd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                cwd=str(workspace or WORKSPACE), env=env, close_fds=True, pass_fds=(info_write, *extra_fds), start_new_session=True)
+    except OSError:
+        os.close(prompt_fd)
+        os.close(info_read)
+        os.close(info_write)
+        return None, "launch_error", 0, None
+    os.close(prompt_fd)
+    os.close(info_write)
+    os.set_blocking(info_read, False)
+    assert proc.stdout and proc.stderr
+    os.set_blocking(proc.stdout.fileno(), False)
+    os.set_blocking(proc.stderr.fileno(), False)
+    sel = selectors.DefaultSelector()
+    sel.register(proc.stdout, selectors.EVENT_READ, "out")
+    sel.register(proc.stderr, selectors.EVENT_READ, "err")
+    sel.register(info_read, selectors.EVENT_READ, "info")
+    capture = {"out": bytearray(), "err": bytearray(), "info": bytearray()}
+    error: str | None = None
+    cancelled = False
+    previous_handlers = {sig: signal.getsignal(sig) for sig in (signal.SIGINT, signal.SIGTERM)}
+    def on_signal(_signum: int, _frame: Any) -> None:
+        nonlocal cancelled
+        cancelled = True
+    for sig in previous_handlers:
+        signal.signal(sig, on_signal)
+    try:
+        while sel.get_map() or not _leader_exited_without_reap(proc.pid):
+            if cancelled:
+                error = "interrupted"
+                if not terminate(proc):
+                    error = "containment_error"
+                break
+            remaining = timeout - (time.monotonic() - start)
+            if remaining <= 0:
+                error = "timeout"
+                if not terminate(proc):
+                    error = "containment_error"
+                break
+            for key, _ in sel.select(min(0.05, remaining)):
+                remaining_capture = (capture_limit - len(capture["out"]) - len(capture["err"]))
+                if key.data == "info":
+                    remaining_capture = MAX_INFO - len(capture["info"])
+                if remaining_capture <= 0:
+                    error = "containment_error" if key.data == "info" else "output_limit"
+                    if not terminate(proc):
+                        error = "containment_error"
+                    break
+                try:
+                    chunk = os.read(key.fd, min(8192, remaining_capture))
+                except BlockingIOError:
+                    continue
+                if not chunk:
+                    sel.unregister(key.fileobj)
+                    continue
+                capture[key.data].extend(chunk)
+            if error:
+                break
+        if _leader_exited_without_reap(proc.pid):
+            proc.wait(timeout=0.2)
+        elif not terminate(proc):
+            error = "containment_error"
+        try:
+            if proc.returncode is None:
+                proc.wait(timeout=0.2)
+        except subprocess.TimeoutExpired:
+            error = "containment_error"
+    except BaseException:
+        if not _leader_exited_without_reap(proc.pid) and not terminate(proc):
+            error = "containment_error"
+        try:
+            if proc.returncode is None:
+                proc.wait(timeout=0.2)
+        except subprocess.TimeoutExpired:
+            error = "containment_error"
+        if error is None:
+            error = "interrupted"
+    finally:
+        sel.close()
+        os.close(info_read)
+        if proc.stdout:
+            proc.stdout.close()
+        if proc.stderr:
+            proc.stderr.close()
+        for sig, handler in previous_handlers.items():
+            signal.signal(sig, handler)
+    elapsed = int((time.monotonic() - start) * 1000)
+    # Failure-class precedence for live calls: a tripwire violation (containment_error) outranks every other class, including
+    # timeout/output_limit/interrupted/worker_error, because a forbidden tool call means nothing from this run is trustworthy.
+    if live and record_tripwire(bytes(capture["out"]), MODE_TOOLS.get(RUN.get("mode"), frozenset())):
+        return None, "containment_error", elapsed, None
+    if error:
+        return None, error, elapsed, None
+    if not capture["info"]:
+        return None, "containment_error", elapsed, None
+    diagnostic = capture["err"].decode("utf-8", errors="ignore")
+    auth_failure = bool(AUTH_FAILURE.search(diagnostic))
+    quota_failure = bool(QUOTA_FAILURE.search(diagnostic))
+    if live and proc.returncode == LAUNCHER_FAIL:
+        return None, "containment_error", elapsed, None
+    if proc.returncode != 0:
+        return None, "authentication" if auth_failure else "quota" if quota_failure else "worker_error", elapsed, None
+    if live:
+        response, tokens, parse_error = parse_live_output(bytes(capture["out"]), max_chars, MODE_TOOLS.get(RUN.get("mode"), frozenset()))
+        if parse_error:
+            raw = bytes(capture["out"]).decode("utf-8", errors="ignore")
+            failure = parse_error if parse_error == "containment_error" else (
+                "authentication" if AUTH_FAILURE.search(raw) else "quota" if QUOTA_FAILURE.search(raw) else parse_error)
+            return None, failure, elapsed, None
+        return response, None, elapsed, tokens
+    try:
+        payload = json.loads(capture["out"].decode("utf-8"), object_pairs_hook=no_dupes)
+        if (not isinstance(payload, dict) or set(payload) != {"status", "response"} or
+                not isinstance(payload["status"], str) or payload["status"] not in {"ok", "error"} or
+                not isinstance(payload["response"], str)):
+            raise ValueError("invalid response")
+        if len(payload["response"]) > max_chars:
+            return None, "output_limit", elapsed, None
+        if payload["status"] == "error":
+            kind = "authentication" if auth_failure else "quota" if quota_failure else "worker_error"
+            return None, kind, elapsed, None
+        return payload["response"], None, elapsed, None
+    except (UnicodeError, json.JSONDecodeError, ValueError, RecursionError):
+        return None, "invalid_response", elapsed, None
+
+
+def _main(argv: list[str] | None, cleanup: list[Any], on_interrupt: list[Any]) -> int:
+    start = time.monotonic()
+    started = dt.datetime.now(dt.timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+    eid = str(uuid.uuid4())
+    p = parser()
+    try:
+        args = p.parse_args(argv)
+    except SystemExit as exc:
+        if exc.code == 0:
+            return 0
+        args = argparse.Namespace(caller=None, parent_session_id=None, worker=None, role=None, model=None,
+                                  workspace=None, prompt_file=None, timeout=10, max_output_chars=4000,
+                                  live="--live" in (sys.argv[1:] if argv is None else argv),
+                                  mode="read-only", offline_fixture=False)
+        return fail(args, start, started, eid, "invalid_request")
+    except ValueError:
+        args = argparse.Namespace(caller=None, parent_session_id=None, worker=None, role=None, model=None,
+                                  workspace=None, prompt_file=None, timeout=10, max_output_chars=4000,
+                                  live="--live" in (sys.argv[1:] if argv is None else argv),
+                                  mode="read-only", offline_fixture=False)
+        return fail(args, start, started, eid, "invalid_request")
+    if args.self_check:
+        return self_check()
+    if args.verify_run:
+        return verify_run(args)
+    RUN["mode"] = MODE_NAMES[args.mode]
+    on_interrupt.append(lambda: fail(args, start, started, eid, "interrupted", 1))
+    parent_invalid = False
+    explicit_parent = args.parent_session_id
+    try:
+        args.parent_session_id = str(uuid.UUID(explicit_parent)) if explicit_parent else None
+    except ValueError:
+        args.parent_session_id = None
+        parent_invalid = True
+    env_name = CALLER_SESSION_ENV.get(args.caller)
+    if args.live and explicit_parent is None and env_name and env_name in os.environ:
+        try:
+            args.parent_session_id = str(uuid.UUID(os.environ[env_name]))
+        except ValueError:
+            pass
+    if args.live == args.offline_fixture:
+        return fail(args, start, started, eid, "invalid_request")
+    if parent_invalid:
+        return fail(args, start, started, eid, "invalid_request")
+    if args.mode == "write":
+        if not args.live:
+            return fail(args, start, started, eid, "write_disabled")
+        return implement(args, start, started, eid, cleanup)
+    if os.environ.get("AGY_DELEGATE_ACTIVE") == "1" or os.environ.get("CODEX_DELEGATE_ACTIVE") == "1" or os.environ.get("AGY_DELEGATE_DEPTH") not in (None, "0"):
+        return fail(args, start, started, eid, "recursion_blocked")
+    if args.timeout < MIN_TIMEOUT or args.timeout > MAX_TIMEOUT or args.max_output_chars < 1 or args.max_output_chars > MAX_RESULT:
+        return fail(args, start, started, eid, "invalid_request")
+    if not args.caller or not args.worker or not args.role or not args.model or not args.workspace or not args.prompt_file:
+        return fail(args, start, started, eid, "invalid_request")
+    if args.worker not in PROFILES:
+        return fail(args, start, started, eid, "worker_not_authorized")
+    if args.live and args.caller not in {"codex", "claude-code"}:
+        return fail(args, start, started, eid, "caller_not_authorized")
+    if args.model != ROLE_MODELS.get((args.worker, args.role)):
+        return fail(args, start, started, eid, "model_not_authorized")
+    if args.role in IMPLEMENT_ROLES or args.contract_file:  # implementer roles and contracts belong to --mode write only
+        return fail(args, start, started, eid, "invalid_request")
+    snapshot = None
+    if args.live and valid_workspace(args.workspace, live=True, content=False):
+        try:
+            table = load_allowlist()
+        except AllowlistMissing:
+            return fail(args, start, started, eid, "invalid_workspace")
+        except ContainmentError:
+            return fail(args, start, started, eid, "containment_error")
+
+        def authorize(key: str) -> None:
+            if RUN["mode"] not in table.get(key, ()):
+                RUN["workspace"] = {"result": "denied", "key": None}
+                raise Unauthorized
+            RUN["workspace"] = {"result": "authorized", "key": key}
+        previous = {sig: signal.signal(sig, raise_interrupt) for sig in (signal.SIGINT, signal.SIGTERM)}
+        cleanup.append(lambda: [signal.signal(sig, handler) for sig, handler in previous.items()])
+        try:
+            snapshot = git_snapshot(Path(args.workspace), start + args.timeout, cleanup, authorize)
+            if snapshot is None:
+                authorize(str(Path(args.workspace).resolve()))
+        except Unauthorized:
+            return fail(args, start, started, eid, "invalid_workspace")
+        except SnapshotTimeout:
+            return fail(args, start, started, eid, "timeout", 124)
+        except SnapshotError:
+            return fail(args, start, started, eid, "invalid_workspace")
+    if not valid_workspace(str(snapshot[0]) if snapshot else args.workspace, live=args.live):
+        return fail(args, start, started, eid, "invalid_workspace")
+    live_root = snapshot[0] if snapshot else Path(args.workspace).absolute()
+    RUN["snapshot_revision"] = snapshot[1] if snapshot else None
+    ws_info = None
+    if args.offline_fixture:
+        try:
+            policy = load_policy()
+        except (OSError, ValueError, json.JSONDecodeError, TypeError, UnicodeError, RecursionError):
+            return fail(args, start, started, eid, "worker_not_authorized")
+        if args.caller not in policy["callers"]:
+            return fail(args, start, started, eid, "caller_not_authorized")
+        profile_policy = policy["profiles"].get(args.worker)
+        if (profile_policy is None or profile_policy["subscription_verified"] is not True or
+                args.model not in profile_policy["roles"].get(args.role, [])):
+            return fail(args, start, started, eid, "subscription_not_verified")
+    else:
+        token, auth_error = live_profile_ready(args.worker, args.role, args.model)
+        if auth_error:
+            return fail(args, start, started, eid, auth_error)
+    try:
+        prompt_path = Path(args.prompt_file)
+        fd = os.open(prompt_path, os.O_RDONLY | os.O_NONBLOCK | getattr(os, "O_NOFOLLOW", 0))
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_size > MAX_PROMPT:
+            os.close(fd)
+            return fail(args, start, started, eid, "invalid_request")
+        with os.fdopen(fd, "rb") as prompt_fh:
+            prompt = prompt_fh.read(MAX_PROMPT + 1)
+        if len(prompt) > MAX_PROMPT:
+            return fail(args, start, started, eid, "invalid_request")
+        if not prompt.strip() or b"\x00" in prompt:
+            return fail(args, start, started, eid, "invalid_request")
+        if args.live:
+            inventory, ws_info = workspace_inventory(live_root, snapshot[1] if snapshot else None, bool(snapshot),
+                                                     RUN.get("config_excluded", 0))
+            text = prompt.decode("utf-8") + "\n\n" + inventory
+            prompt = (json.dumps({"event": "user", "message": {"content": text}},
+                                 ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8")
+    except (OSError, UnicodeError, ValueError):
+        return fail(args, start, started, eid, "invalid_request")
+    if args.offline_fixture and (not Path(PYTHON).is_file() or not Path(BWRAP).is_file() or
+                                 WORKER.is_symlink() or not WORKER.is_file()):
+        return fail(args, start, started, eid, "containment_error")
+    if args.live and (not Path(PYTHON).is_file() or not Path(BWRAP).is_file() or
+                      not Path(__file__).resolve().with_name("live-network.py").is_file()):
+        return fail(args, start, started, eid, "containment_error")
+    if args.live:
+        try:
+            agy_fd = admit_agy()
+            cleanup.append(lambda: os.close(agy_fd))
+            agent_fd = admit_agent(MODE_AGENT[RUN["mode"]])
+            cleanup.append(lambda: os.close(agent_fd))
+        except ContainmentError:
+            return fail(args, start, started, eid, "containment_error")
+    if time.monotonic() - start >= args.timeout:
+        return fail(args, start, started, eid, "timeout", 124)
+    remaining = args.timeout - (time.monotonic() - start)
+    # live admission already resolved and compared this canonical path; keep
+    # the exact admitted spelling instead of resolving mutable components again.
+    workspace = live_root if args.live else Path(args.workspace).resolve(strict=True)
+    if args.live:
+        cmd = live_command(token, workspace, args.model, MODE_AGENT[RUN["mode"]], agy_fd, agent_fd)
+    else:
+        cmd = [BWRAP, "--unshare-all", "--die-with-parent", "--new-session", "--clearenv",
+           "--setenv", "HOME", "/tmp/home", "--setenv", "XDG_CONFIG_HOME", "/tmp/home/.config",
+           "--setenv", "XDG_CACHE_HOME", "/tmp/home/.cache", "--setenv", "XDG_DATA_HOME", "/tmp/home/.local/share",
+           "--setenv", "PATH", "/usr/bin", "--setenv", "LANG", "C.UTF-8",
+           "--setenv", "AGY_DELEGATE_ACTIVE", "1", "--setenv", "AGY_DELEGATE_DEPTH", "1",
+           "--setenv", "CODEX_DELEGATE_ACTIVE", "1",
+           "--ro-bind", "/usr", "/usr", "--symlink", "usr/bin", "/bin", "--symlink", "usr/lib", "/lib",
+           "--symlink", "usr/lib64", "/lib64", "--tmpfs", "/usr/local", "--proc", "/proc", "--dev", "/dev",
+           "--size", "134217728", "--tmpfs", "/tmp",
+           "--dir", "/tmp/home", "--ro-bind", str(WORKSPACE), "/workspace", "--ro-bind", str(WORKER), "/worker.py",
+               "--chdir", "/workspace", PYTHON, "/worker.py"]
+    response, error, duration, live_tokens = run_bounded(
+        cmd, prompt, max(0.01, remaining), args.max_output_chars, live=args.live, workspace=workspace)
+    if error:
+        outcome = "failure"
+        event = new_event(args, started, eid, outcome, error, int((time.monotonic() - start) * 1000))
+        failure_result = {"status": "error", "workspace": ws_info} if ws_info else None
+        return emit(event, 124 if error == "timeout" else 122 if error == "output_limit" else 1, failure_result)
+    event = new_event(args, started, eid, "success", None, int((time.monotonic() - start) * 1000))
+    if args.live and live_tokens:
+        event["tokens"] = live_tokens
+    return emit(event, 0, {"status": "ok", "response": response, **({"workspace": ws_info} if ws_info else {})})
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Implementation mode (--mode write): contract -> pristine base -> bounded edit of a copy -> wrapper-side freeze ->
+# isolated test phase -> evidence. The patch is never applied by the wrapper. Everything under `implement` is gated by
+# the owner's `implement_enabled` (I1).
+# ---------------------------------------------------------------------------------------------------------------------
+# Worst case of a write call: snapshot + edit <= budget.timeout_s <= 540 (one deadline), then freeze + copy + git apply
+# (<= GIT_APPLY_SECONDS, clamped to the remaining budget) <= 585 - 540, then tests that end by TOTAL_SECONDS, then the
+# bounded kill/cleanup. A 600 s caller ceiling therefore holds; the CLI --timeout is not used in write mode (must be default).
+MAX_WRITE_TIMEOUT = 540
+MAX_CONTRACT = 65_536
+MAX_PATCH_CEILING = 2_000_000
+MAX_FILES_CEILING = 200
+MAX_TEST_COMMANDS = 4
+MAX_TEST_SECONDS = 60
+GIT_APPLY_SECONDS = 30  # per git apply, clamped to the call's remaining budget
+TEST_PHASE_SECONDS = 120  # wall budget for all test commands together
+TOTAL_SECONDS = 585  # absolute ceiling from the start of the call: it must finish inside a 600 s caller tool call
+TEST_CAPTURE = 4096  # bytes kept from the head and from the tail of each command's output
+WRITE_CAPTURE = 4 * 1024 * 1024  # edit streams carry the written file contents
+WALK_MAX = 100_000
+SWEEP_AGE = 3600  # seconds; only trees whose lock is free are swept
+PATH_RE = re.compile(r"[A-Za-z0-9._@+=,/-]{1,240}")
+CONTRACT_KEYS = {"objective", "base_revision", "allowed_paths", "required_behavior", "acceptance_criteria", "instructions",
+                 "test_commands", "budget"}
+BUDGET_KEYS = {"timeout_s": MAX_WRITE_TIMEOUT, "max_patch_bytes": MAX_PATCH_CEILING, "max_files": MAX_FILES_CEILING,
+               "test_timeout_s": MAX_TEST_SECONDS}
+
+
+class ContractError(Exception):
+    """The contract file is not strictly valid: invalid_request."""
+
+
+class FreezeReject(Exception):
+    """The edited tree breaks a freeze rule: the whole run is rejected (invalid_response), evidence kept."""
+
+
+def safe_rel(p: Any) -> bool:
+    """A normalized repo-relative path that is neither `.git` nor an AGY config location."""
+    return (isinstance(p, str) and PATH_RE.fullmatch(p) is not None and posixpath.normpath(p) == p and p != "."
+            and not p.startswith("/") and not any(x in ("", ".", "..") or x.casefold() == ".git" for x in p.split("/"))
+            and not is_agy_config(p))
+
+
+def in_scope(rel: str, allowed: list[str]) -> bool:
+    return any(rel == a or rel.startswith(a + "/") for a in allowed)
+
+
+def parse_contract(raw: bytes) -> dict[str, Any]:
+    """I2: strict JSON, exact key set, bounded sizes. Raises ContractError."""
+    try:
+        c = json.loads(raw.decode("utf-8"), object_pairs_hook=no_dupes)
+        if not isinstance(c, dict) or set(c) != CONTRACT_KEYS:
+            raise ContractError("keys")
+
+        def text(v: Any, cap: int, blank: bool = False) -> None:
+            if not isinstance(v, str) or len(v) > cap or "\0" in v or (not blank and not v.strip()):
+                raise ContractError("text")
+        text(c["objective"], 4000)
+        text(c["required_behavior"], 8000, True)
+        text(c["instructions"], 16000, True)
+        if not isinstance(c["acceptance_criteria"], list) or len(c["acceptance_criteria"]) > 50:
+            raise ContractError("criteria")
+        for item in c["acceptance_criteria"]:
+            text(item, 1000)
+        if not isinstance(c["base_revision"], str) or not re.fullmatch(r"[0-9a-f]{40}", c["base_revision"]):
+            raise ContractError("base_revision")
+        paths = c["allowed_paths"]
+        if not isinstance(paths, list) or not 1 <= len(paths) <= 32 or len(set(paths)) != len(paths) or not all(map(safe_rel, paths)):
+            raise ContractError("allowed_paths")
+        cmds = c["test_commands"]
+        if not isinstance(cmds, list) or len(cmds) > MAX_TEST_COMMANDS:
+            raise ContractError("test_commands")
+        for argv in cmds:
+            if not isinstance(argv, list) or not 1 <= len(argv) <= 32:
+                raise ContractError("test_commands")
+            for a in argv:
+                text(a, 1000)
+        budget = c["budget"]
+        if not isinstance(budget, dict) or set(budget) != set(BUDGET_KEYS):
+            raise ContractError("budget")
+        for key, ceiling in BUDGET_KEYS.items():
+            if type(budget[key]) is not int or not 1 <= budget[key] <= ceiling:
+                raise ContractError("budget")
+        return c
+    except (ValueError, UnicodeError, RecursionError, TypeError):
+        raise ContractError("invalid") from None
+
+
+def load_contract(path: str) -> tuple[dict[str, Any], bytes]:
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError:
+        raise ContractError("unopenable") from None
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_size > MAX_CONTRACT:
+            raise ContractError("file")
+        raw = os.read(fd, MAX_CONTRACT + 1)
+    except OSError:
+        raise ContractError("unreadable") from None
+    finally:
+        os.close(fd)
+    return parse_contract(raw), raw
+
+
+def state_dir() -> Path:
+    override = os.environ.get("AGY_DELEGATE_EVENT_LOG")
+    return (Path(override) if override else EVENT_LOG).parent
+
+
+def private_dir(path: Path) -> Path:
+    os.makedirs(path, mode=0o700, exist_ok=True)
+    st = os.lstat(path)
+    if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.getuid() or st.st_mode & 0o077:
+        raise ContainmentError("unsafe state directory")
+    return path
+
+
+def rm_tree(path: Path) -> None:
+    """Delete an untrusted tree: never follows symlinks, repairs directory modes the worker may have removed."""
+    stack = [str(path)]
+    while stack:
+        d = stack.pop()
+        try:
+            os.chmod(d, 0o700)
+            with os.scandir(d) as it:
+                stack.extend(e.path for e in it if e.is_dir(follow_symlinks=False))
+        except OSError:
+            pass
+    shutil.rmtree(path, ignore_errors=True)
+
+
+def sweep_work(work: Path, max_age: float | None = None) -> int:
+    """I9: remove only trees that are old AND whose run lock is free (their run is dead)."""
+    age, removed = SWEEP_AGE if max_age is None else max_age, 0
+    for name in os.listdir(work):
+        d, lock = work / name, None
+        try:
+            st = os.lstat(d)
+            if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.getuid() or time.time() - st.st_mtime < age:
+                continue
+            try:
+                lock = os.open(d / "lock", os.O_RDWR | os.O_NOFOLLOW)
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except FileNotFoundError:
+                lock = None
+            rm_tree(d)
+            removed += 1
+        except OSError:  # BlockingIOError: a live run holds the lock
+            pass
+        finally:
+            if lock is not None:
+                os.close(lock)
+    return removed
+
+
+def new_run_root(eid: str, cleanup: list[Any]) -> Path:
+    """Private 0700 root for one run (base/, work/, test/), locked while this process lives; removed on every exit path."""
+    work = private_dir(private_dir(state_dir()) / "work")
+    sweep_work(work)
+    root = work / eid
+    os.mkdir(root, 0o700)
+    lock = os.open(root / "lock", os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    cleanup.append(lambda: (rm_tree(root), os.close(lock)))
+    return root
+
+
+def put_file(directory: Path, name: str, data: bytes) -> None:
+    fd = os.open(directory / name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    try:
+        if os.write(fd, data) != len(data):
+            raise OSError("short write")
+    finally:
+        os.close(fd)
+
+
+def tree_entries(root: Path) -> dict[str, os.stat_result]:
+    """lstat walk: rel path -> stat for every directory and regular file; anything else rejects the tree."""
+    out: dict[str, os.stat_result] = {}
+    pending = [""]
+    while pending:
+        rel_dir = pending.pop()
+        with os.scandir(root / rel_dir if rel_dir else root) as it:
+            for e in it:
+                rel = f"{rel_dir}/{e.name}" if rel_dir else e.name
+                st = e.stat(follow_symlinks=False)
+                if len(out) >= WALK_MAX:
+                    raise FreezeReject("too_many_entries")
+                if stat.S_ISDIR(st.st_mode):
+                    pending.append(rel)
+                elif not stat.S_ISREG(st.st_mode):
+                    raise FreezeReject("special_file")  # symlink, fifo, socket, device
+                out[rel] = st
+    return out
+
+
+def read_text_file(path: Path, cap: int) -> bytes:
+    """Bounded read of a regular single-link file that must be UTF-8 text without NUL."""
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, "rb") as fh:
+        st = os.fstat(fh.fileno())
+        if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1:
+            raise FreezeReject("hardlink")
+        if st.st_size > cap:
+            raise FreezeReject("oversize_patch")
+        data = fh.read(cap + 1)
+    try:
+        data.decode("utf-8")
+    except UnicodeError:
+        raise FreezeReject("binary") from None
+    if b"\0" in data:
+        raise FreezeReject("binary")
+    return data
+
+
+def _lines(data: bytes) -> list[str]:
+    parts = data.decode("utf-8").split("\n")  # not splitlines(): git splits on \n only
+    return [x + "\n" for x in parts[:-1]] + ([parts[-1]] if parts[-1] else [])
+
+
+def file_patch(rel: str, op: str, before: bytes | None, after: bytes | None, was_exec: bool) -> str:
+    a, b = _lines(before) if before else [], _lines(after) if after else []
+    out = f"diff --git a/{rel} b/{rel}\n"
+    if op == "create":
+        out += "new file mode 100644\n"
+    elif op == "delete":
+        out += f"deleted file mode {'100755' if was_exec else '100644'}\n"
+    if not a and not b:
+        return out  # empty file created or deleted: header only, as git writes it
+    src, dst = ("/dev/null" if op == "create" else f"a/{rel}"), ("/dev/null" if op == "delete" else f"b/{rel}")
+    for line in difflib.unified_diff(a, b, src, dst, lineterm="\n", n=3):
+        out += line if line.endswith("\n") else line + "\n\\ No newline at end of file\n"
+    return out
+
+
+def freeze(base: Path, work: Path, contract: dict[str, Any]) -> tuple[list[dict[str, Any]], bytes, dict[str, Any]]:
+    """I5: compare base/ with work/ by lstat walk and build the patch + manifest. No git runs on the edited tree."""
+    allowed, budget = contract["allowed_paths"], contract["budget"]
+    cap = budget["max_patch_bytes"]
+    bt, wt = tree_entries(base), tree_entries(work)
+    changes: list[dict[str, Any]] = []
+
+    def vet(rel: str, is_dir: bool) -> None:
+        if not PATH_RE.fullmatch(rel) or any(x in ("", ".", "..") or x.casefold() == ".git" for x in rel.split("/")):
+            raise FreezeReject("bad_path")
+        if is_agy_config(rel):
+            raise FreezeReject("agy_config_path")
+        if not is_dir and not in_scope(rel, allowed):
+            raise FreezeReject("out_of_scope")
+
+    for rel in sorted(wt):
+        st, old = wt[rel], bt.get(rel)
+        if stat.S_ISDIR(st.st_mode):
+            if old is None:
+                vet(rel, True)  # a new directory under .git or an AGY config location is already a rejection
+            continue
+        if st.st_nlink != 1:
+            raise FreezeReject("hardlink")
+        mode, was_file = st.st_mode & 0o7111, old is not None and stat.S_ISREG(old.st_mode)
+        if mode & 0o7000 or (was_file and mode != old.st_mode & 0o7111) or (not was_file and mode):
+            raise FreezeReject("mode_change")
+        if was_file and old.st_size == st.st_size and filecmp.cmp(base / rel, work / rel, shallow=False):
+            continue
+        vet(rel, False)
+        after = read_text_file(work / rel, cap)
+        before = read_text_file(base / rel, cap) if was_file else None
+        changes.append({"path": rel, "op": "modify" if was_file else "create", "before": before, "after": after, "exec": False})
+    for rel in sorted(bt):
+        if stat.S_ISREG(bt[rel].st_mode) and not (rel in wt and stat.S_ISREG(wt[rel].st_mode)):
+            vet(rel, False)  # deletion outside scope is rejected like any other change
+            changes.append({"path": rel, "op": "delete", "before": read_text_file(base / rel, cap), "after": None,
+                            "exec": bool(bt[rel].st_mode & 0o111)})
+    if len(changes) > budget["max_files"]:
+        raise FreezeReject("too_many_files")
+    changes.sort(key=lambda c: (c["op"] != "delete", c["path"]))
+    patch = "".join(file_patch(c["path"], c["op"], c["before"], c["after"], c["exec"]) for c in changes).encode("utf-8")
+    if len(patch) > cap:
+        raise FreezeReject("oversize_patch")
+    sha = lambda d: hashlib.sha256(d).hexdigest() if d is not None else None  # noqa: E731
+    manifest = {"schema_version": 1, "base_revision": contract["base_revision"], "patch_sha256": sha(patch),
+                "patch_bytes": len(patch), "files": [{"path": c["path"], "op": c["op"], "before_sha256": sha(c["before"]),
+                                                      "after_sha256": sha(c["after"])} for c in changes]}
+    return changes, patch, manifest
+
+
+def git_apply(tree: Path, patch: bytes, *flags: str, deadline: float | None = None) -> bool:
+    """`git apply` of a wrapper-built patch to an exported (UNTRUSTED) tree. F1: the tree can look like a bare repository
+    (HEAD, objects/, refs/, config, info/attributes), so git must never discover it: GIT_DIR names an empty private
+    directory that is not a repository, discovery of bare repositories is off, and no config/attributes file is read."""
+    home = Path(tempfile.mkdtemp(prefix="git-", dir=tree.parent))  # empty private HOME; removed with the run root
+    (home / "nogit").mkdir(mode=0o700)
+    env = {**GIT_ENV, "HOME": str(home), "GIT_DIR": str(home / "nogit"), "GIT_CEILING_DIRECTORIES": str(tree.parent)}
+    limit = min(GIT_APPLY_SECONDS, deadline - time.monotonic()) if deadline is not None else GIT_APPLY_SECONDS
+    try:
+        done = subprocess.run([*GIT_FLAGS, "apply", "--whitespace=nowarn", *flags], cwd=tree, env=env, input=patch,
+                              capture_output=True, timeout=max(1.0, limit))
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return done.returncode == 0
+
+
+def secret_values(token: Path) -> list[bytes]:
+    """Every long string in the profile's token file: none may appear in a returned patch or summary."""
+    try:
+        data = json.loads(token.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    found: list[bytes] = []
+    stack = [data]
+    while stack:
+        node = stack.pop()
+        if isinstance(node, dict):
+            stack.extend(node.values())
+        elif isinstance(node, list):
+            stack.extend(node)
+        elif isinstance(node, str) and len(node) >= 16:
+            found.append(node.encode("utf-8"))
+    return found
+
+
+# Test phase (I6): no network namespace sharing, no token, no profile, tmpfs home, rlimits set before exec.
+# F4: the tree arrives read-only at /src and is copied into a size-capped tmpfs at /workspace (before the rlimits, so a big
+# committed file still copies); everything a test writes lives in memory-backed tmpfs and vanishes with the sandbox.
+TEST_DISK_BYTES = 512 << 20
+TEST_LAUNCHER = r"""
+import os, resource, shutil, sys
+args = sys.argv
+cpu = int(args[1])
+shutil.copytree("/src", "/workspace", symlinks=True, dirs_exist_ok=True)
+for r, v in ((resource.RLIMIT_CPU, cpu), (resource.RLIMIT_AS, 2 << 30), (resource.RLIMIT_FSIZE, 64 << 20),
+             (resource.RLIMIT_NOFILE, 256), (resource.RLIMIT_CORE, 0)):
+    resource.setrlimit(r, (v, v))
+os.execvp(args[2], args[2:])
+"""
+
+
+def test_command(tree: Path, argv: list[str], timeout: float) -> list[str]:
+    return [BWRAP, "--unshare-all", "--unshare-user", "--disable-userns", "--assert-userns-disabled", "--die-with-parent",
+            "--new-session", "--clearenv", "--cap-drop", "ALL", "--setenv", "HOME", "/tmp/home", "--setenv", "PATH", "/usr/bin",
+            "--setenv", "LANG", "C.UTF-8", "--setenv", "PYTHONDONTWRITEBYTECODE", "1",
+            "--ro-bind", "/usr", "/usr", "--symlink", "usr/bin", "/bin", "--symlink", "usr/lib", "/lib",
+            "--symlink", "usr/lib64", "/lib64", "--tmpfs", "/usr/local", "--proc", "/proc", "--dev", "/dev",
+            "--size", "134217728", "--tmpfs", "/tmp", "--dir", "/tmp/home", "--ro-bind", str(tree), "/src",
+            "--size", str(TEST_DISK_BYTES), "--tmpfs", "/workspace",
+            "--remount-ro", "/usr/local", "--remount-ro", "/dev", "--remount-ro", "/",  # N1: only /workspace and /tmp stay writable, both capped
+            "--chdir", "/workspace", PYTHON, "-I", "-c", TEST_LAUNCHER, str(int(timeout) + 1), *argv]
+
+
+def run_test_command(tree: Path, argv: list[str], timeout: float) -> dict[str, Any]:
+    """One contract test command in its own sandbox; output is capped evidence only."""
+    start = time.monotonic()
+    result: dict[str, Any] = {"argv": argv, "exit_code": None, "timed_out": False, "error": None}
+    try:
+        proc = subprocess.Popen(test_command(tree, argv, timeout), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                stderr=subprocess.STDOUT, env={"PATH": "/usr/bin"}, close_fds=True, start_new_session=True)
+    except OSError:
+        return {**result, "error": "launch_error", "duration_ms": 0, "output_head": "", "output_tail": "", "output_bytes": 0}
+    head, tail, total = bytearray(), b"", 0
+    os.set_blocking(proc.stdout.fileno(), False)
+    sel = selectors.DefaultSelector()
+    sel.register(proc.stdout, selectors.EVENT_READ)
+    try:
+        open_pipe = True
+        while open_pipe:
+            remaining = timeout - (time.monotonic() - start)
+            if remaining <= 0:
+                result["timed_out"] = True
+                break
+            for key, _ in sel.select(min(0.05, remaining)):
+                try:
+                    chunk = os.read(key.fd, 65536)
+                except BlockingIOError:
+                    continue
+                if not chunk:
+                    open_pipe = False
+                    break
+                total += len(chunk)
+                head.extend(chunk[:max(0, TEST_CAPTURE - len(head))])
+                tail = (tail + chunk)[-TEST_CAPTURE:]
+        if not result["timed_out"]:
+            try:
+                proc.wait(timeout=max(0.01, timeout - (time.monotonic() - start)))
+            except subprocess.TimeoutExpired:
+                result["timed_out"] = True
+    finally:  # also on SIGTERM/SIGINT: the whole process group goes, then the pipe
+        sel.close()
+        if not terminate(proc):
+            result["error"] = "containment_error"
+        proc.stdout.close()
+    if not result["timed_out"] and proc.returncode is not None:
+        result["exit_code"] = proc.returncode
+    text = lambda b: bytes(b).decode("utf-8", errors="replace")  # noqa: E731
+    return {**result, "duration_ms": int((time.monotonic() - start) * 1000), "output_bytes": total,
+            "output_head": text(head), "output_tail": text(tail) if total > TEST_CAPTURE else ""}
+
+
+def run_tests(tree: Path, commands: list[list[str]], per_command: int, hard_deadline: float) -> dict[str, Any]:
+    deadline, results = min(time.monotonic() + TEST_PHASE_SECONDS, hard_deadline), []
+    for argv in commands:
+        left = deadline - time.monotonic()
+        if left <= 0:
+            results.append({"argv": argv, "exit_code": None, "timed_out": False, "error": "phase_budget_exhausted"})
+            continue
+        results.append(run_test_command(tree, argv, min(per_command, left)))
+    passed = sum(1 for r in results if r["exit_code"] == 0 and not r["timed_out"] and not r["error"])
+    return {"schema_version": 1, "results": results, "summary": {"ran": len(results), "passed": passed, "failed": len(results) - passed}}
+
+
+def edit_prompt(contract: dict[str, Any], inventory: str) -> bytes:
+    """The prompt comes only from the contract and the wrapper's inventory (no caller prompt file in write mode)."""
+    tests = "\n".join(" ".join(a) for a in contract["test_commands"]) or "(none)"
+    text = (f"Implement this change in the repository at /workspace using only read_file, write_file and edit_file.\n"
+            f"OBJECTIVE:\n{contract['objective']}\nREQUIRED BEHAVIOR:\n{contract['required_behavior']}\n"
+            f"ACCEPTANCE CRITERIA:\n" + "\n".join(f"- {x}" for x in contract["acceptance_criteria"])
+            + f"\nINSTRUCTIONS:\n{contract['instructions']}\n"
+            f"You may change only these paths: {', '.join(contract['allowed_paths'])}. Do not create symlinks, executables or "
+            f"configuration files. You cannot run commands; after you finish, these commands run in a separate sandbox:\n{tests}\n"
+            f"Finish with a short summary of what you changed and anything unresolved.\n\n{inventory}")
+    return (json.dumps({"event": "user", "message": {"content": text}}, ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8")
+
+
+def implement(args: argparse.Namespace, start: float, started: str, eid: str, cleanup: list[Any]) -> int:
+    """`--mode write` (live): I1 gate, I2 contract, I3 base, I4 edit, I5 freeze, I6 tests, I7 evidence."""
+    try:
+        table = load_allowlist()
+    except AllowlistMissing:
+        return fail(args, start, started, eid, "write_disabled")
+    except ContainmentError:
+        return fail(args, start, started, eid, "containment_error")
+    if not table.implement_enabled:
+        return fail(args, start, started, eid, "write_disabled")
+    if os.environ.get("AGY_DELEGATE_ACTIVE") == "1" or os.environ.get("CODEX_DELEGATE_ACTIVE") == "1" or os.environ.get("AGY_DELEGATE_DEPTH") not in (None, "0"):
+        return fail(args, start, started, eid, "recursion_blocked")
+    if (args.prompt_file or not args.contract_file or not args.caller or not args.worker or not args.role or not args.model
+            or not args.workspace or args.timeout != DEFAULT_TIMEOUT or not 1 <= args.max_output_chars <= MAX_RESULT):  # budget.timeout_s governs write mode
+        return fail(args, start, started, eid, "invalid_request")
+    if args.worker not in PROFILES:
+        return fail(args, start, started, eid, "worker_not_authorized")
+    if args.caller not in {"codex", "claude-code"}:
+        return fail(args, start, started, eid, "caller_not_authorized")
+    if args.role not in IMPLEMENT_ROLES or args.model != ROLE_MODELS.get((args.worker, args.role)):
+        return fail(args, start, started, eid, "model_not_authorized")
+    try:
+        contract, raw_contract = load_contract(args.contract_file)
+    except ContractError:
+        return fail(args, start, started, eid, "invalid_request")
+    if not valid_workspace(args.workspace, live=True, content=False):
+        return fail(args, start, started, eid, "invalid_workspace")
+    budget = contract["budget"]
+    deadline = start + budget["timeout_s"]
+    RUN["implement"] = {"phase": "admission", "contract_sha256": hashlib.sha256(raw_contract).hexdigest(),
+                        "base_revision": contract["base_revision"]}
+
+    def authorize(key: str) -> None:
+        if "implement" not in table.get(key, ()):
+            RUN["workspace"] = {"result": "denied", "key": None}
+            raise Unauthorized
+        RUN["workspace"] = {"result": "authorized", "key": key}
+    previous = {sig: signal.signal(sig, raise_interrupt) for sig in (signal.SIGINT, signal.SIGTERM)}
+    cleanup.append(lambda: [signal.signal(sig, handler) for sig, handler in previous.items()])
+    try:
+        root = new_run_root(eid, cleanup)
+        snapshot = git_snapshot(Path(args.workspace), deadline, cleanup, authorize, revision=contract["base_revision"],
+                                dest_dir=root / "base", keep_exec=True)
+    except ContainmentError:
+        return fail(args, start, started, eid, "containment_error")
+    except OSError:
+        return fail(args, start, started, eid, "containment_error")
+    except Unauthorized:
+        return fail(args, start, started, eid, "invalid_workspace")
+    except SnapshotTimeout:
+        return fail(args, start, started, eid, "timeout", 124)
+    except BadRevision:
+        return fail(args, start, started, eid, "invalid_request")
+    except SnapshotError:
+        return fail(args, start, started, eid, "invalid_workspace")
+    if snapshot is None:
+        return fail(args, start, started, eid, "invalid_workspace")  # not a provable git work tree: no base to export
+    if RUN.get("head_revision") != contract["base_revision"]:
+        return fail(args, start, started, eid, "invalid_request")  # stale base: HEAD moved since the contract was written
+    base, work, test = root / "base", root / "work", root / "test"
+    RUN["snapshot_revision"] = contract["base_revision"]
+    try:
+        evidence = private_dir(private_dir(state_dir()) / "implement") / eid
+        os.mkdir(evidence, 0o700)
+        put_file(evidence, "contract.json", raw_contract)
+    except (OSError, ContainmentError):
+        return fail(args, start, started, eid, "containment_error")
+    info = RUN["implement"]
+    info.update(evidence_dir=str(evidence), phase="edit")
+    finished = [False]
+
+    def finish(outcome: str, failure: str | None, code: int, result: dict[str, Any] | None = None, tokens: Any = None) -> int:
+        event = new_event(args, started, eid, outcome, failure, int((time.monotonic() - start) * 1000))
+        if tokens:
+            event["tokens"] = tokens
+        meta = {"schema_version": 1, "execution_id": eid, "mode": "implement", "outcome": outcome, "failure_class": failure,
+                "base_revision": contract["base_revision"], "agy": RUN.get("agy"), "agent": RUN.get("agent"),
+                "tool_counts": RUN.get("tool_counts"), "tripwire": RUN.get("tripwire"), "skipped_lines": RUN.get("skipped_lines"), "tokens": event["tokens"],
+                "duration_ms": event["duration_ms"], "config_excluded": RUN.get("config_excluded"), **info}
+        try:
+            put_file(evidence, "meta.json", json.dumps(meta, separators=(",", ":")).encode("utf-8"))
+        except OSError:
+            pass
+        finished[0] = True
+        return emit(event, code, {"status": "error" if failure else "ok", "evidence_dir": str(evidence), **(result or {})})
+    try:
+        token, auth_error = live_profile_ready(args.worker, args.role, args.model)
+        if auth_error:
+            return finish("denied" if auth_error in DENIED else "failure", auth_error, 2)
+        try:
+            agy_fd = admit_agy()
+            cleanup.append(lambda: os.close(agy_fd))
+            agent_fd = admit_agent(MODE_AGENT["implement"])
+            cleanup.append(lambda: os.close(agent_fd))
+        except ContainmentError:
+            return finish("failure", "containment_error", 2)
+        shutil.copytree(base, work, symlinks=True)
+        inventory, ws_info = workspace_inventory(base, contract["base_revision"], True, RUN.get("config_excluded", 0))
+        prompt = edit_prompt(contract, inventory)
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return finish("failure", "timeout", 124)
+        edit_started = time.monotonic()
+        cmd = live_command(token, work, args.model, MODE_AGENT["implement"], agy_fd, agent_fd, True)
+        summary, error, _, tokens = run_bounded(cmd, prompt, max(0.01, remaining), args.max_output_chars, live=True,
+                                                workspace=work, capture_limit=WRITE_CAPTURE)
+        info["edit_ms"] = int((time.monotonic() - edit_started) * 1000)
+        if error:
+            return finish("failure", error, 124 if error == "timeout" else 122 if error == "output_limit" else 1)
+        info["phase"] = "freeze"
+        try:
+            changes, patch, manifest = freeze(base, work, contract)
+        except OSError:  # e.g. a directory the worker made unreadable: a rejected edit, not an infrastructure fault
+            raise FreezeReject("unreadable_entry") from None
+        secrets = secret_values(token)
+        if any(s in c["after"] for c in changes if c["after"] for s in secrets) or any(s in summary.encode("utf-8") for s in secrets):
+            raise FreezeReject("secret_in_output")
+        shutil.copytree(base, test, symlinks=True)
+        if patch and not git_apply(test, patch, deadline=start + TOTAL_SECONDS):  # an empty patch (no changes) is a valid, if useless, result
+            raise FreezeReject("patch_does_not_apply")
+        for c in changes:  # the patch must reproduce exactly the frozen bytes
+            target = test / c["path"]
+            if (c["after"] is None) == os.path.lexists(target) or (c["after"] is not None and target.read_bytes() != c["after"]):
+                raise FreezeReject("patch_roundtrip_mismatch")
+        put_file(evidence, "patch.diff", patch)
+        put_file(evidence, "manifest.json", json.dumps(manifest, indent=1).encode("utf-8"))
+        put_file(evidence, "summary.txt", summary.encode("utf-8"))
+        info.update(phase="test", patch_sha256=manifest["patch_sha256"], files_changed=len(changes),
+                    manifest=[{k: f[k] for k in ("path", "op")} for f in manifest["files"]])
+        tests_started = time.monotonic()
+        tests = run_tests(test, contract["test_commands"], budget["test_timeout_s"], start + TOTAL_SECONDS)
+        info.update(tests_ms=int((time.monotonic() - tests_started) * 1000), tests=tests["summary"], phase="done")
+        put_file(evidence, "tests.json", json.dumps(tests, indent=1).encode("utf-8"))
+        if hashlib.sha256((evidence / "patch.diff").read_bytes()).hexdigest() != manifest["patch_sha256"]:
+            raise FreezeReject("patch_changed_after_tests")
+        return finish("success", None, 0, {"response": summary, "patch": str(evidence / "patch.diff"),
+                                           "manifest": str(evidence / "manifest.json"), "tests": {**tests["summary"], "file": str(evidence / "tests.json")},
+                                           "files_changed": len(changes), "patch_sha256": manifest["patch_sha256"],
+                                           "base_revision": contract["base_revision"], "workspace": ws_info}, tokens)
+    except FreezeReject as exc:
+        info["reject"] = str(exc)
+        return finish("failure", "invalid_response", 1, {"reject": str(exc)})
+    except KeyboardInterrupt:  # SIGINT/SIGTERM outside run_bounded: the trees go (cleanup), the evidence stays
+        return finish("failure", "interrupted", 1)
+    except OSError:
+        return finish("failure", "containment_error", 1)
+    finally:
+        if not finished[0]:  # interrupted: keep what exists
+            info.setdefault("reject", None)
+            try:
+                put_file(evidence, "meta.json", json.dumps({"schema_version": 1, "execution_id": eid, "outcome": "failure",
+                                                            "failure_class": "interrupted", **info}).encode("utf-8"))
+            except OSError:
+                pass
+
+
+def verify_patch_text(patch: bytes) -> dict[str, str]:
+    """Strict parse of a wrapper-format patch -> {path: op}. Anything outside the grammar raises ValueError."""
+    lines = patch.decode("utf-8").split("\n")
+    if lines[-1] != "":
+        raise ValueError("no final newline")
+    lines.pop()
+    files: dict[str, str] = {}
+    i = 0
+    while i < len(lines):
+        m = re.fullmatch(r"diff --git a/(\S+) b/(\S+)", lines[i])
+        if not m or m[1] != m[2] or m[1] in files:
+            raise ValueError("header")
+        path, op = m[1], "modify"
+        i += 1
+        if i < len(lines) and re.fullmatch(r"new file mode 100644", lines[i]):
+            op, i = "create", i + 1
+        elif i < len(lines) and re.fullmatch(r"deleted file mode 100(644|755)", lines[i]):
+            op, i = "delete", i + 1
+        files[path] = op
+        if i < len(lines) and lines[i].startswith("--- "):
+            src, dst = ("/dev/null" if op == "create" else f"a/{path}"), ("/dev/null" if op == "delete" else f"b/{path}")
+            if lines[i] != f"--- {src}" or i + 1 >= len(lines) or lines[i + 1] != f"+++ {dst}":
+                raise ValueError("file header")
+            i += 2
+            hunks = 0
+            while i < len(lines) and lines[i].startswith("@@"):
+                h = re.fullmatch(r"@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@", lines[i])
+                if not h:
+                    raise ValueError("hunk")
+                old, new = int(h[2] if h[2] is not None else 1), int(h[4] if h[4] is not None else 1)
+                i += 1
+                while old or new:
+                    if i >= len(lines) or not lines[i][:1] in (" ", "-", "+"):
+                        raise ValueError("hunk body")
+                    tag = lines[i][0]
+                    old -= tag in " -"
+                    new -= tag in " +"
+                    if old < 0 or new < 0:
+                        raise ValueError("hunk counts")
+                    i += 1
+                    if i < len(lines) and lines[i] == "\\ No newline at end of file":
+                        i += 1
+                hunks += 1
+            if not hunks:
+                raise ValueError("no hunks")
+        elif op == "modify":
+            raise ValueError("empty modify")
+    return files
+
+
+def verify_run(args: argparse.Namespace) -> int:
+    """I8: re-check an evidence dir without AGY. Reports; never applies anything to the workspace."""
+    report: dict[str, Any] = {"ok": False, "stale": None, "checks": {}}
+    checks = report["checks"]
+
+    def out(code: int) -> int:
+        sys.stdout.write(json.dumps(report, separators=(",", ":")) + "\n")
+        return code
+    scratch: Path | None = None
+    try:
+        ev = Path(args.verify_run)
+        st = os.lstat(ev)
+        if (not ev.is_absolute() or not stat.S_ISDIR(st.st_mode) or st.st_uid != os.getuid() or st.st_mode & 0o077
+                or not args.workspace or not valid_workspace(args.workspace, live=True, content=False)):
+            raise ValueError("evidence dir or workspace")
+        # F1 gate: only an evidence dir this tool created (state dir, private, ours) for a workspace the owner authorized.
+        parent = os.lstat(ev.parent)
+        if (ev.parent != state_dir() / "implement" or not stat.S_ISDIR(parent.st_mode) or parent.st_uid != os.getuid()
+                or parent.st_mode & 0o077):
+            raise ValueError("evidence dir not created by this tool")
+        table = load_allowlist()
+
+        def authorize(key: str) -> None:
+            if "implement" not in table.get(key, ()):
+                raise Unauthorized
+
+        def read(name: str) -> bytes:
+            fd = os.open(ev / name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+            with os.fdopen(fd, "rb") as fh:
+                if not stat.S_ISREG(os.fstat(fh.fileno()).st_mode):
+                    raise ValueError(name)
+                return fh.read(8_000_000)
+        patch, manifest = read("patch.diff"), json.loads(read("manifest.json"), object_pairs_hook=no_dupes)
+        contract = parse_contract(read("contract.json"))
+        files = manifest["files"]
+        checks["patch_sha256_matches_manifest"] = hashlib.sha256(patch).hexdigest() == manifest["patch_sha256"] and len(patch) == manifest["patch_bytes"]
+        checks["manifest_base_matches_contract"] = manifest["base_revision"] == contract["base_revision"]
+        paths = [f["path"] for f in files]
+        checks["scope_and_path_rules"] = (
+            len(set(paths)) == len(paths) <= contract["budget"]["max_files"] and len(patch) <= contract["budget"]["max_patch_bytes"]
+            and all(safe_rel(p) and in_scope(p, contract["allowed_paths"]) for p in paths)
+            and all(f["op"] in ("create", "modify", "delete") for f in files))
+        try:
+            checks["patch_grammar_matches_manifest"] = verify_patch_text(patch) == {f["path"]: f["op"] for f in files}
+        except ValueError:
+            checks["patch_grammar_matches_manifest"] = False
+        scratch = Path(tempfile.mkdtemp(prefix="agy-verify-", dir="/tmp"))
+        deadline = time.monotonic() + 120
+        snap = None
+        if re.fullmatch(r"[0-9a-f]{40}", str(manifest["base_revision"])):
+            try:
+                snap = git_snapshot(Path(args.workspace), deadline, [], authorize, revision=manifest["base_revision"], dest_dir=scratch / "base", keep_exec=True)
+            except BadRevision:
+                pass
+        head = RUN.get("head_revision")
+        report["head_revision"], report["base_revision"], report["stale"] = head, manifest["base_revision"], head != manifest["base_revision"]
+        checks["base_is_a_commit_of_the_workspace"] = snap is not None
+        if snap is not None and all(checks.values()):
+            applied = scratch / "applied"
+            shutil.copytree(scratch / "base", applied, symlinks=True)
+            checks["patch_applies_to_base"] = git_apply(applied, patch)
+
+            def digest(root: Path, rel: str) -> str | None:
+                p = root / rel
+                return hashlib.sha256(p.read_bytes()).hexdigest() if p.is_file() and not p.is_symlink() else None
+            checks["manifest_hashes_match_base_and_result"] = checks["patch_applies_to_base"] and all(
+                digest(scratch / "base", f["path"]) == f["before_sha256"] and digest(applied, f["path"]) == f["after_sha256"] for f in files)
+            if report["stale"]:
+                snap_head = git_snapshot(Path(args.workspace), deadline, [], authorize, dest_dir=scratch / "head", keep_exec=True)
+                checks["applies_to_current_head"] = snap_head is not None and git_apply(scratch / "head", patch, "--check")
+            else:
+                checks["applies_to_current_head"] = checks["patch_applies_to_base"]
+        report["ok"] = bool(checks) and all(checks.values())
+        return out(0 if report["ok"] else 1)
+    except (OSError, ValueError, KeyError, TypeError, SnapshotError, ContractError, ContainmentError, AllowlistMissing, Unauthorized,
+            json.JSONDecodeError, UnicodeError, RecursionError) as exc:
+        report["error"] = type(exc).__name__
+        return out(1)
+    finally:
+        if scratch is not None:
+            rm_tree(scratch)
+
+
+def self_check() -> int:
+    """Offline pin and agent verification for the upgrade procedure (REVALIDATE.md); launches nothing."""
+    report: dict[str, Any] = {"agy": None, "agents": {}, "workspaces_file": None}
+    for key, check in (("agy", admit_agy), *((n, lambda n=n: admit_agent(n)) for n in AGENT_PINS)):
+        try:
+            os.close(check())
+            result: Any = {"ok": True}
+        except ContainmentError as exc:
+            result = {"ok": False, "reason": str(exc)}
+        if key == "agy":
+            report["agy"] = {**result, **RUN.get("agy", {})}
+        else:
+            report["agents"][key] = {**result, **RUN.get("agent", {})}
+    try:
+        report["workspaces_file"] = {"ok": True, "entries": len(load_allowlist())}
+    except AllowlistMissing:
+        report["workspaces_file"] = {"ok": True, "entries": 0, "note": "missing: default deny"}
+    except ContainmentError as exc:
+        report["workspaces_file"] = {"ok": False, "reason": str(exc)}
+    report["ok"] = report["agy"]["ok"] and all(a["ok"] for a in report["agents"].values()) and report["workspaces_file"]["ok"]
+    sys.stdout.write(json.dumps(report, separators=(",", ":")) + "\n")
+    return 0 if report["ok"] else 1
+
+
+def raise_interrupt(_signum: int, _frame: Any) -> None:
+    raise KeyboardInterrupt
+
+
+def main(argv: list[str] | None = None) -> int:
+    cleanup: list[Any] = []  # snapshot removal and signal-handler restore, run on every exit path
+    on_interrupt: list[Any] = []  # emits the `interrupted` event once the arguments are parsed
+    EMITTED[0] = False
+    RUN.clear()
+    try:
+        return _main(argv, cleanup, on_interrupt)
+    except KeyboardInterrupt:
+        return on_interrupt[0]() if on_interrupt and not EMITTED[0] else 1
+    finally:
+        for action in reversed(cleanup):
+            action()
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

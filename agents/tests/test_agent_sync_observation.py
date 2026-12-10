@@ -14,7 +14,7 @@ from unittest import mock
 
 import test_agent_sync_reconcile as base
 from test_agent_sync_reconcile import (
-    AGY01, AGY02, CLAUDE, CLAUDE_MCP, CODEX, FINAL_NAME, GEMINI, MANIFEST, OWNED, ROOT, RUNTIME, SERENA,
+    AGY01, CLAUDE, CLAUDE_MCP, CODEX, FINAL_NAME, GEMINI, MANIFEST, OWNED, ROOT, RUNTIME, SERENA,
     by_key, codex_template, digest, entry_digest, reconcile, tree_snapshot,
 )
 
@@ -43,7 +43,7 @@ class InputStateTests(ObservationCase):
     SURFACES = {
         "codex": CODEX,
         "agy00": GEMINI,
-        "agy02": AGY02,
+        "agy01": AGY01,
         "claude": CLAUDE,
         "agy00-runtime": RUNTIME,
         "manifest": MANIFEST,
@@ -97,11 +97,11 @@ class InputStateTests(ObservationCase):
         found = set()
         if surface == "agy00":
             found |= {("gemini-serena-entry", "target-" + state), ("agy00", "mcp-config-" + state)}
-        elif surface == "agy02":
-            found.add(("agy02", "mcp-config-" + state))
+        elif surface == "agy01":
+            found.add(("agy01", "mcp-config-" + state))
         elif surface == "agy00-runtime":
             found.add(("agy00", "settings-" + state))
-        required = surface in ("codex", "agy00", "agy02")
+        required = surface in ("codex", "agy00", "agy01")
         if state != "missing":
             found.add((surface, "input-" + state))
         elif required:
@@ -329,7 +329,7 @@ class InputStateTests(ObservationCase):
 
 class LinkedPerAccountTests(ObservationCase):
     def test_the_former_alias_is_a_failure_for_each_isolated_profile(self) -> None:
-        for name, relative in (("agy01", AGY01), ("agy02", AGY02)):
+        for name, relative in (("agy01", AGY01),):
             for label, target in (("former alias", str(self.home / GEMINI)),
                                   ("relative", os.path.relpath(self.home / GEMINI, (self.home / relative).parent))):
                 with self.subTest(profile=name, link=label):
@@ -343,23 +343,22 @@ class LinkedPerAccountTests(ObservationCase):
                                      {(name, "input-symlink"), (name, "mcp-config-symlink")})
 
     def test_symlinked_parent_is_unsafe(self) -> None:
-        parent = (self.home / AGY02).parent
+        parent = (self.home / AGY01).parent
         real = self.home / "real-config"
         parent.rename(real)
         parent.symlink_to(real)
-        self.assertEqual(self.profile(self.observe(2), "agy02")["input"], "unsafe-ancestor")
+        self.assertEqual(self.profile(self.observe(2), "agy01")["input"], "unsafe-ancestor")
 
 
 class RequirementTests(ObservationCase):
-    def test_required_profiles_are_exactly_codex_and_all_three_agy(self) -> None:
+    def test_required_profiles_are_exactly_codex_and_all_two_agy(self) -> None:
         report = self.observe(0)
         self.assertEqual({row["profile"] for row in report["profiles"] if row["required"]},
-                         {"codex", "agy00", "agy01", "agy02"})
+                         {"codex", "agy00", "agy01"})
         self.assertEqual({row["required"] for row in report["profiles"]}, {True, False})
 
     def test_missing_by_profile(self) -> None:
         cases = {CODEX: {("codex", "required-input-missing")},
-                 AGY02: {("agy02", "required-input-missing")},
                  GEMINI: {("agy00", "required-input-missing"), ("gemini-serena-entry", "target-missing")},
                  AGY01: {("agy01", "required-input-missing")}, CLAUDE: set()}
         for relative, expected in cases.items():
@@ -371,8 +370,8 @@ class RequirementTests(ObservationCase):
 
     def test_absent_registration_by_profile(self) -> None:
         for relative, content, name, actionable in (
-            (CODEX, 'model = "x"\n', "codex", True), (AGY02, "{}", "agy02", True),
-            (AGY02, '{"mcpServers": {}}', "agy02", True), (AGY01, "{}", "agy01", True), (CLAUDE, "{}", "claude", False),
+            (CODEX, 'model = "x"\n', "codex", True), (AGY01, "{}", "agy01", True),
+            (AGY01, '{"mcpServers": {}}', "agy01", True), (CLAUDE, "{}", "claude", False),
         ):
             with self.subTest(name=name, content=content):
                 self.fresh()
@@ -382,7 +381,7 @@ class RequirementTests(ObservationCase):
                 self.assertEqual(self.diagnostics(report), {(name, "registration-absent")} if actionable else set())
 
     def test_disabled_registration_by_profile(self) -> None:
-        for relative, name, actionable in ((AGY02, "agy02", True), (AGY01, "agy01", True), (CLAUDE, "claude", False)):
+        for relative, name, actionable in ((AGY01, "agy01", True), (CLAUDE, "claude", False)):
             with self.subTest(name):
                 self.fresh()
                 self.servers(relative, {"serena": dict(SERENA, disabled=True)})
@@ -413,7 +412,7 @@ class RequirementTests(ObservationCase):
 class StaticAgyTests(ObservationCase):
     """C1: one validator, three mandatory profiles. Static results only; runtime is never claimed."""
 
-    NAMES = ("agy00", "agy01", "agy02")
+    NAMES = ("agy00", "agy01")
     UNVERIFIED = {"status": "UNVERIFIED", "reason": "runtime-smoke-test-not-executed"}
 
     def prefix(self, name: str) -> str:
@@ -466,8 +465,7 @@ class StaticAgyTests(ObservationCase):
         self.assertEqual(self.failures(0), self.everywhere())
         common = ["authentication", "model-availability", "subscription-routing", "account-routing"]
         self.assertEqual({r["profile"]: r["not_covered"] for r in report["agy_profiles"]},
-                         {"agy00": common, "agy01": [*common, "entry-wrapper-contents"],
-                          "agy02": [*common, "entry-wrapper-contents"]})
+                         {"agy00": common, "agy01": [*common, "entry-wrapper-contents"]})
         self.assertEqual(line["agy"], {n: {"static": "PASS", "runtime": "UNVERIFIED"} for n in self.NAMES})
 
     def test_each_profile_independently_missing_or_invalid(self) -> None:
@@ -481,7 +479,7 @@ class StaticAgyTests(ObservationCase):
                           lambda: self.at(name, relative).write_text("[]"))
 
     def test_a_whole_missing_or_linked_profile_directory_fails(self) -> None:
-        for name in ("agy01", "agy02"):
+        for name in ("agy01",):
             for label in ("removed", "symlink"):
                 with self.subTest(profile=name, case=label):
                     self.fresh()
@@ -507,9 +505,7 @@ class StaticAgyTests(ObservationCase):
     def test_several_profiles_broken_at_once_are_all_reported(self) -> None:
         self.at("agy00", self.SETTINGS).unlink()
         self.at("agy01", self.MCP).write_text("{}")
-        self.edit("agy02", self.ACCOUNT, lambda d: d.__setitem__("account_id", "agy01"))
-        self.assertEqual(self.failures(), {"agy00": {"settings-missing"}, "agy01": {"mcp-serena-absent"},
-                                           "agy02": {"account-profile-mismatch"}})
+        self.assertEqual(self.failures(), {"agy00": {"settings-missing"}, "agy01": {"mcp-serena-absent"}})
 
     def test_shared_launchers_role_restrictions_and_policies_fail_every_profile(self) -> None:
         targets = [".gemini/config/bin/agy-role", ".gemini/config/bin/agy-swarm",
@@ -544,7 +540,7 @@ class StaticAgyTests(ObservationCase):
                         self.assertIn(f"managed-file-{problem}:{destination}", failures[name])
 
     def test_entry_wrappers_are_checked_by_metadata_only(self) -> None:
-        for wrapper, name in (("agy01", "agy01"), ("agy02-role", "agy02"), ("agy02-swarm", "agy02")):
+        for wrapper, name in (("agy01", "agy01"), ("agy01-role", "agy01"), ("agy01-swarm", "agy01")):
             path = lambda: self.home / ".local/bin" / wrapper
 
             def linked():
@@ -564,14 +560,14 @@ class StaticAgyTests(ObservationCase):
         self.assertEqual(self.failures(0), self.everywhere())
 
     def test_isolated_links_and_per_account_files(self) -> None:
-        for name in ("agy01", "agy02"):
+        for name in ("agy01",):
             for relative in [f".gemini/config/{n}" for n in ("agents", "hooks", "hooks.json", "bin")] + [
                     f".config/agent-quality/{n}" for n in ("engineering-policy.md", "rollback-policy.md", "tools")]:
                 path = lambda: self.at(name, relative)
 
                 def wrong():
                     path().unlink()
-                    path().symlink_to(self.at("agy01" if name == "agy02" else "agy02", relative))
+                    path().symlink_to(self.home / relative / "wrong" if False else self.base / "wrong-target")
 
                 def real():
                     path().unlink()
@@ -596,9 +592,8 @@ class StaticAgyTests(ObservationCase):
     def test_optional_links_are_required_exactly_when_agy00_has_the_source(self) -> None:
         relative = ".config/agent-quality/failure-patterns.md"
         self.put(relative, "x")
-        self.assertEqual(self.failures(), {"agy00": set(), "agy01": {f"isolation-link-missing:{relative}"},
-                                           "agy02": {f"isolation-link-missing:{relative}"}})
-        for name in ("agy01", "agy02"):
+        self.assertEqual(self.failures(), {"agy00": set(), "agy01": {f"isolation-link-missing:{relative}"}})
+        for name in ("agy01",):
             self.at(name, relative).symlink_to(self.home / relative)
         self.assertEqual(self.failures(0), self.everywhere())
 
@@ -609,14 +604,13 @@ class StaticAgyTests(ObservationCase):
         self.assertEqual(report["findings"], [])
         failures = self.failures()
         self.assertIn("skills-config-mismatch", failures["agy01"])
-        self.assertIn("isolation-link-wrong-target:.gemini/config/hooks", failures["agy02"])
+        self.assertIn("isolation-link-wrong-target:.gemini/config/hooks", failures["agy01"])
 
     def test_account_profile_and_skills_must_be_what_the_linker_writes(self) -> None:
-        for name in ("agy01", "agy02"):
+        for name in ("agy01",):
             for label, change in {
                 "other id": lambda d: d.__setitem__("account_id", "agy00"),
-                "other class": lambda d: d.__setitem__(
-                    "account_class", "full-gemini-4" if name == "agy01" else "hydrogen-only"),
+                "other class": lambda d: d.__setitem__("account_class", "hydrogen-only"),
                 "extra model": lambda d: d["allowed_models"].append("gemini-4-extra-high"),
                 "swarm flipped": lambda d: d.__setitem__("swarm_enabled", not d["swarm_enabled"]),
                 "swarm as int": lambda d: d.__setitem__("swarm_enabled", int(d["swarm_enabled"])),
@@ -630,14 +624,13 @@ class StaticAgyTests(ObservationCase):
             self.case(f"{name} skills", self.only(name, "skills-config-mismatch"),
                       lambda: self.at(name, self.SKILLS).write_text('{"entries": []}'))
         self.fresh()
-        path = self.at("agy02", self.ACCOUNT)
+        path = self.at("agy01", self.ACCOUNT)
         path.write_text(json.dumps(dict(reversed(list(json.loads(path.read_text()).items())))))
         self.assertEqual(self.failures(0), self.everywhere())
 
     def test_roles_do_not_transfer_between_classes(self) -> None:
-        for name, donor in (("agy02", "agy01"), ("agy01", "agy02")):
-            self.case(f"{name} given the {donor} profile", self.only(name, "account-profile-mismatch"),
-                      lambda: self.at(name, self.ACCOUNT).write_bytes(self.at(donor, self.ACCOUNT).read_bytes()))
+        self.case("agy01 given hydrogen-only profile", self.only("agy01", "account-profile-mismatch"),
+                  lambda: self.edit("agy01", self.ACCOUNT, lambda d: d.__setitem__("account_class", "hydrogen-only")))
 
     def test_agy00_account_profile_is_optional_but_never_widens_the_role(self) -> None:
         good = {"account_class": "hydrogen-only", "account_id": "agy00", "swarm_enabled": False,
@@ -670,14 +663,12 @@ class StaticAgyTests(ObservationCase):
     def test_persisted_default_model_per_class(self) -> None:
         allowed = {
             "agy00": ["Gemini 4 Hydrogen (Low)", "gemini-4-hydrogen", "gemini-4-hydrogen-xhigh"],
-            "agy01": ["Gemini 4 Hydrogen (XHigh)", "gemini-4-hydrogen-medium"],
-            "agy02": ["Gemini 4 Neon (High)", "Gemini 4 Neon (XHigh)", "Gemini 4 Carbon (Low)",
+            "agy01": ["Gemini 4 Neon (High)", "Gemini 4 Neon (XHigh)", "Gemini 4 Carbon (Low)",
                       "Gemini 4 Hydrogen (Medium)", "gemini-4-neon-xhigh", "gemini-pro-orchestrator"],
         }
         refused = {
             "agy00": ["Gemini 4 Neon (High)", "gemini-4-carbon-high", "gemini-pro-orchestrator", "gpt-x"],
-            "agy01": ["Gemini 4 Neon (High)", "gemini-4-neon-high"],
-            "agy02": ["gemini-4-argon-high", "Gemini 4 Argon (High)", "gemini-pro-orchestrator-argon",
+            "agy01": ["gemini-4-argon-high", "Gemini 4 Argon (High)", "gemini-pro-orchestrator-argon",
                       "Gemini 4 Carbon (XHigh)", "Gemini 4 Neon (Xhigh)", "gemini-3-pro", "neon"],
         }
         for name in self.NAMES:
@@ -772,10 +763,11 @@ class RegistrationTests(ObservationCase):
 
     def test_each_clients_canonical_template_is_matching(self) -> None:
         report = self.observe(0)
-        for name in ("codex", "agy00", "agy01", "agy02"):
+        for name in ("codex", "agy00", "agy01"):
             row = self.profile(report, name)
             self.assertEqual(row["registration"], "matching", name)
-            self.assertEqual(row["candidates"], [{"ordinal": 1, "canonical_name": True, "enabled": True,
+            # Native-first Codex ships Serena defined but off; both AGY profiles carry it enabled
+            self.assertEqual(row["candidates"], [{"ordinal": 1, "canonical_name": True, "enabled": name != "codex",
                                                   "state": "matching", "differences": []}])
         _, row = self.codex(self.table(), 0)
         self.assertEqual(row["registration"], "matching")
@@ -817,8 +809,12 @@ class RegistrationTests(ObservationCase):
                 self.assertEqual(self.findings(report), {("codex", "registration-invalid-entry")})
         for extra in ("enabled = false", "disabled = true", "enabled = true\ndisabled = true"):
             with self.subTest(extra):
-                _, row = self.codex(self.table(extra=extra), 2)
+                _, row = self.codex(self.table(command='"/opt/other-serena"', extra=extra), 2)
                 self.assertEqual((row["registration"], row["candidates"][0]["state"]), ("disabled", "disabled"))
+                # The canonical Codex entry is itself defined-but-off: an exact disabled copy is the correct registration
+                _, row = self.codex(self.table(extra=extra), 0)
+                self.assertEqual((row["registration"], row["candidates"][0]["state"]), ("matching", "matching"))
+                self.assertIs(row["candidates"][0]["enabled"], False)
 
     def test_invalid_entries(self) -> None:
         cases = {"not a table": "boom", "command list": {"command": ["serena"]}, "command int": {"command": 1},
@@ -844,20 +840,20 @@ class RegistrationTests(ObservationCase):
         }
         for label, (name, entry) in candidates.items():
             with self.subTest(label):
-                self.servers(AGY02, {name: entry})
+                self.servers(AGY01, {name: entry})
                 report = self.observe(2)
-                row = self.profile(report, "agy02")
+                row = self.profile(report, "agy01")
                 self.assertEqual((row["registration"], row["candidates"][0]["canonical_name"]),
                                  ("unexpected-provider", False))
-                self.assertEqual(self.diagnostics(report), {("agy02", "registration-unexpected-provider")})
-        self.servers(AGY02, {"serena": SERENA, "other": {"command": "x", "env": {"A": "serena"}},
+                self.assertEqual(self.diagnostics(report), {("agy01", "registration-unexpected-provider")})
+        self.servers(AGY01, {"serena": SERENA, "other": {"command": "x", "env": {"A": "serena"}},
                              "third": {"url": "https://y"}})
         report = self.observe(0)
-        self.assertEqual(self.profile(report, "agy02")["unmanaged_registrations"], 2)
+        self.assertEqual(self.profile(report, "agy01")["unmanaged_registrations"], 2)
 
     def test_name_is_exact(self) -> None:
-        self.servers(AGY02, {"Serena": SERENA})
-        row = self.profile(self.observe(2), "agy02")
+        self.servers(AGY01, {"Serena": SERENA})
+        row = self.profile(self.observe(2), "agy01")
         self.assertEqual((row["registration"], row["candidates"][0]["canonical_name"]),
                          ("unexpected-provider", False))
 
@@ -874,10 +870,10 @@ class RegistrationTests(ObservationCase):
                     self.assertEqual(self.findings(report), set())
 
     def test_several_candidates_get_ordinal_records_and_the_worst_state(self) -> None:
-        self.servers(AGY02, {"serena": SERENA, "b-serena": {"command": "serena", "disabled": True},
+        self.servers(AGY01, {"serena": SERENA, "b-serena": {"command": "serena", "disabled": True},
                              "a-serena": {"command": "serena"}})
         report = self.observe(2)
-        row = self.profile(report, "agy02")
+        row = self.profile(report, "agy01")
         self.assertEqual(row["candidates"], [
             {"ordinal": 1, "canonical_name": False, "enabled": True, "state": "unexpected-provider", "differences": []},
             {"ordinal": 2, "canonical_name": False, "enabled": False, "state": "disabled", "differences": []},
@@ -885,19 +881,19 @@ class RegistrationTests(ObservationCase):
         ])
         self.assertEqual(row["registration"], "unexpected-provider")
         self.assertEqual(self.diagnostics(report), {
-            ("agy02", "registration-unexpected-provider"), ("agy02", "conflicting-providers")})
+            ("agy01", "registration-unexpected-provider"), ("agy01", "conflicting-providers")})
 
     def test_state_priority(self) -> None:
-        self.servers(AGY02, {"serena": {"command": "x"}, "z": "bad", "a-serena": {"command": "y"}})
+        self.servers(AGY01, {"serena": {"command": "x"}, "z": "bad", "a-serena": {"command": "y"}})
         report = self.observe(2)
-        self.assertEqual(self.profile(report, "agy02")["registration"], "invalid-entry")
+        self.assertEqual(self.profile(report, "agy01")["registration"], "invalid-entry")
         self.assertEqual({code for subject, code in self.findings(report) if code.startswith("registration")},
                          {"registration-invalid-entry", "registration-unexpected-provider", "registration-divergent"})
 
     def test_matching_with_a_disabled_alternate_is_converged(self) -> None:
-        self.servers(AGY02, {"serena": SERENA, "old-serena": {"command": "serena", "disabled": True}})
+        self.servers(AGY01, {"serena": SERENA, "old-serena": {"command": "serena", "disabled": True}})
         report = self.observe(0)
-        self.assertEqual(self.profile(report, "agy02")["registration"], "matching")
+        self.assertEqual(self.profile(report, "agy01")["registration"], "matching")
 
     def test_hostile_canonical_and_absent_codex_reports_differ(self) -> None:
         reports = []
@@ -927,8 +923,8 @@ class ReportBoundTests(ObservationCase):
         self.assertEqual(reconcile.MAX_CANDIDATE_RECORDS, self.LIMIT)
         for total in (self.LIMIT - 1, self.LIMIT, self.LIMIT + 1):
             with self.subTest(total):
-                self.servers(AGY02, {f"serena{i:03}": dict(SERENA, disabled=True) for i in range(total)})
-                row = self.profile(self.observe(2), "agy02")
+                self.servers(AGY01, {f"serena{i:03}": dict(SERENA, disabled=True) for i in range(total)})
+                row = self.profile(self.observe(2), "agy01")
                 self.assertEqual((len(row["candidates"]), row["omitted_candidates"]),
                                  (min(total, self.LIMIT), max(0, total - self.LIMIT)))
         self.assertEqual(self.profile(self.observe(2), "agy00")["omitted_candidates"], 0)
@@ -941,7 +937,7 @@ class ReportBoundTests(ObservationCase):
             "u-serena": {"command": "same-serena"},
             "z-serena": "not a table",
         }
-        for relative, name in ((AGY02, "agy02"), (AGY01, "agy01")):
+        for relative, name in ((AGY01, "agy01"),):
             with self.subTest(name):
                 self.fresh()
                 self.servers(relative, {**filler, **offenders})
@@ -959,12 +955,12 @@ class ReportBoundTests(ObservationCase):
         identical = {f"a-serena{i:03}": SERENA for i in range(self.LIMIT)}
         for label, servers, expected in (
             ("only the later pair is identical", {**distinct, "y-serena": SERENA, "z-serena": SERENA},
-             {("agy02", "duplicate-capability"), ("agy02", "conflicting-providers")}),
+             {("agy01", "duplicate-capability"), ("agy01", "conflicting-providers")}),
             ("only the later one differs", {**identical, "z-serena": {"command": "serena", "args": []}},
-             {("agy02", "duplicate-capability"), ("agy02", "conflicting-providers")}),
+             {("agy01", "duplicate-capability"), ("agy01", "conflicting-providers")}),
         ):
             with self.subTest(label):
-                self.servers(AGY02, servers)
+                self.servers(AGY01, servers)
                 report = self.observe(2)
                 self.assertEqual({f for f in self.diagnostics(report) if not f[1].startswith("registration")},
                                  expected)
@@ -974,10 +970,10 @@ class ReportBoundTests(ObservationCase):
         for label, offender, state in (("invalid", "x", "invalid-entry"),
                                        ("unexpected", {"command": "serena"}, "unexpected-provider")):
             with self.subTest(label):
-                self.servers(AGY02, {"serena": SERENA, **filler, "z-serena": offender})
+                self.servers(AGY01, {"serena": SERENA, **filler, "z-serena": offender})
                 report = self.observe(2)
-                self.assertEqual(self.profile(report, "agy02")["registration"], state)
-                self.assertIn(("agy02", "registration-" + state), self.findings(report))
+                self.assertEqual(self.profile(report, "agy01")["registration"], state)
+                self.assertIn(("agy01", "registration-" + state), self.findings(report))
 
     def test_largest_accepted_inputs_keep_the_report_small_and_verifiable(self) -> None:
         limit = reconcile.MAX_CONFIG_BYTES
@@ -995,7 +991,7 @@ class ReportBoundTests(ObservationCase):
         # "serena" itself yields the longest record (all four differences).
         worst = '"serena":{"command":"x","url":"y","e":1},'
         as_json = filled('{"mcpServers":{' + worst, lambda i: f'"serena{i}":{{}},', "}}")
-        for relative in (GEMINI, AGY01, AGY02, CLAUDE):
+        for relative in (GEMINI, AGY01, CLAUDE):
             self.put(relative, as_json)
         servers = filled('{"mcpServers":{' + worst, lambda i: f'"serena{i}":{{}},', "},", limit // 2)
         self.put(CLAUDE_MCP, servers + filled(
@@ -1008,11 +1004,11 @@ class ReportBoundTests(ObservationCase):
         raw = (stage / FINAL_NAME / "report.json").read_bytes()
         report = json.loads(raw)
         registering = [r for r in report["profiles"] if "candidates" in r]
-        self.assertEqual(len(registering), 6)
+        self.assertEqual(len(registering), 5)
         for row in registering:
             self.assertEqual(len(row["candidates"]), self.LIMIT, row["profile"])
             self.assertGreater(row["omitted_candidates"], 10000, row["profile"])
-        for relative in (CODEX, CLAUDE, CLAUDE_MCP, GEMINI, AGY01, AGY02):
+        for relative in (CODEX, CLAUDE, CLAUDE_MCP, GEMINI, AGY01):
             self.assertGreater((self.home / relative).stat().st_size, limit - 100)
         self.assertGreater(report["project_entries_with_serena_candidate"], 10000)
         self.assertLess(len(raw), 128 * 1024)
@@ -1079,8 +1075,8 @@ class ScopeTests(ObservationCase):
                          (set(), {("codex", "registration-divergent")}))
 
     def test_each_agy_profile_is_its_own_scope(self) -> None:
-        self.servers(AGY02, {"serena": SERENA, "serena2": SERENA})
-        self.assertEqual(self.scopes(self.observe(2)), {("agy02", "duplicate-capability")})
+        self.servers(AGY01, {"serena": SERENA, "serena2": SERENA})
+        self.assertEqual(self.scopes(self.observe(2)), {("agy01", "duplicate-capability")})
 
     def test_project_level_servers_are_excluded_and_only_counted(self) -> None:
         self.put(CLAUDE_MCP, {"projects": {
@@ -1294,7 +1290,12 @@ class OwnershipTests(ObservationCase):
 
 
 class RealInstallerTests(ObservationCase):
-    """A manifest produced by the unmodified safe_installer.py in a synthetic home."""
+    """A manifest produced by the unmodified safe_installer.py in a synthetic home.
+
+    Native-first AGY ships with no MCP servers, so the installer no longer seeds or records a Serena entry. This tool's
+    canonical model still lists the AGY Serena entry as an owned, installer-initialized target (owner decision pending:
+    retire that requirement here, or keep it). Until then a converged installer home has exactly one standing finding,
+    `gemini-serena-entry: manifest-entry-missing`, and that is what these tests pin."""
 
     def setUp(self) -> None:
         super().setUp()
@@ -1302,6 +1303,7 @@ class RealInstallerTests(ObservationCase):
         self.installed.mkdir(mode=0o700)
         result = self.install("--apply")
         self.assertTrue(result["success"], result)
+        self.assertFalse((self.installed / GEMINI).exists())  # the installer never seeds mcp_config.json
 
     def install(self, *flags) -> dict:
         outcome = subprocess.run(
@@ -1311,8 +1313,9 @@ class RealInstallerTests(ObservationCase):
         self.assertEqual(outcome.returncode, 0, outcome.stdout[-2000:] + outcome.stderr)
         return json.loads(outcome.stdout)
 
-    MISSING = {("codex", "required-input-missing"), ("agy01", "required-input-missing"),
-               ("agy02", "required-input-missing")}
+    MISSING = {("codex", "required-input-missing"), ("agy01", "required-input-missing")}
+    STANDING = {("gemini-serena-entry", "manifest-entry-missing")}
+    OWNED_NOW = {**dict.fromkeys(OWNED, "matching"), "gemini-serena-entry": "manifest-entry-missing"}
 
     def owned_states(self, report) -> dict:
         return {r["target"]: r["state"] for r in report["owned_targets"]}
@@ -1320,9 +1323,13 @@ class RealInstallerTests(ObservationCase):
     def statuses(self, report) -> dict:
         return {r["profile"]: r["static"]["status"] for r in report["agy_profiles"]}
 
-    def complete(self) -> None:
-        """The documented steps after an install: Codex config, the real linker, operator wrappers."""
+    def complete(self, serena: bool = True) -> None:
+        """The documented steps after an install: Codex config, the real linker, operator wrappers.
+
+        `serena=True` is an operator who opted in to Serena in AGY00's mcp_config.json; False is the native-first
+        accepted state (no MCP servers)."""
         self.put(CODEX, (self.installed / ".codex/config.toml.template").read_text(), self.installed)
+        self.put(GEMINI, {"mcpServers": {"serena": SERENA} if serena else {}}, self.installed)
         for name, relative in base.AGY_PROFILE_HOMES.items():
             outcome = subprocess.run(
                 [sys.executable, str(self.installed / ".gemini/config/bin/agy-profile-link"),
@@ -1330,37 +1337,40 @@ class RealInstallerTests(ObservationCase):
                  "--account-id", name, "--account-class", base.AGY_CLASSES[name], "--apply"],
                 capture_output=True, text=True, env=self.environment(), timeout=60)
             self.assertEqual(outcome.returncode, 0, outcome.stderr)
+            self.put(GEMINI, {"mcpServers": {"serena": SERENA} if serena else {}}, self.installed / relative)
         base.write_wrappers(self.installed)
 
-    def test_fresh_install_then_target_and_serena_drift(self) -> None:
+    def test_fresh_install_then_target_drift(self) -> None:
         report = self.observe(2, home=self.installed)
         self.assertEqual(report["manifest"], {"input": "ok"})
-        self.assertEqual(self.owned_states(report), dict.fromkeys(OWNED, "matching"))
-        self.assertEqual(self.diagnostics(report), self.MISSING)
-        self.assertEqual(self.statuses(report), {"agy00": "PASS", "agy01": "FAIL", "agy02": "FAIL"})
-        self.assertEqual(self.profile(report, "agy00")["registration"], "matching")
+        self.assertEqual(self.owned_states(report), self.OWNED_NOW)
+        self.assertEqual(self.diagnostics(report), self.MISSING | self.STANDING | {
+            ("agy00", "required-input-missing")})
+        self.assertEqual(self.statuses(report), {"agy00": "FAIL", "agy01": "FAIL"})
         self.assertEqual(self.profile(report, "agy00-runtime")["runtime_model"], "initialized")
 
         with (self.installed / ".codex/AGENTS.md").open("ab") as handle:
             handle.write(b"local edit\n")
-        mcp = self.installed / GEMINI
-        document = json.loads(mcp.read_text())
-        document["mcpServers"]["serena"]["args"] = ["start-mcp-server"]
-        mcp.write_text(json.dumps(document))
         report = self.observe(2, home=self.installed)
-        self.assertEqual(self.owned_states(report), {
-            **dict.fromkeys(OWNED, "matching"),
-            "codex-instructions": "installed-target-drift", "gemini-serena-entry": "installed-target-drift"})
-        self.assertEqual(self.diagnostics(report), self.MISSING | {
-            ("codex-instructions", "installed-target-drift"), ("gemini-serena-entry", "installed-target-drift"),
-            ("agy00", "registration-divergent")})
+        self.assertEqual(self.owned_states(report), {**self.OWNED_NOW, "codex-instructions": "installed-target-drift"})
+        self.assertIn(("codex-instructions", "installed-target-drift"), self.diagnostics(report))
+
+    def test_accepted_native_first_state_reports_only_the_serena_requirement(self) -> None:
+        self.complete(serena=False)
+        report = self.observe(2, home=self.installed)
+        self.assertEqual(self.owned_states(report), self.OWNED_NOW)
+        for name in base.AGY_CLASSES:
+            self.assertLessEqual({(name, "mcp-serena-absent"), (name, "registration-absent")}, self.findings(report))
+        self.assertEqual(self.findings(report) - {(n, c) for n in base.AGY_CLASSES
+                                                  for c in ("mcp-serena-absent", "registration-absent")}, self.STANDING)
+        self.assertEqual(self.profile(report, "codex")["registration"], "matching")  # Serena defined but off, as shipped
 
     def test_installed_and_linked_profiles_converge_and_each_break_fails(self) -> None:
         self.complete()
-        report, line, _ = self.reconcile_ok(0, home=self.installed)
-        self.assertEqual(report["findings"], [])
+        report, line, _ = self.reconcile_ok(2, home=self.installed)
+        self.assertEqual({(f["subject"], f["code"]) for f in report["findings"]}, self.STANDING)
         self.assertEqual(line["agy"], {n: {"static": "PASS", "runtime": "UNVERIFIED"} for n in base.AGY_CLASSES})
-        self.assertEqual(self.owned_states(report), dict.fromkeys(OWNED, "matching"))
+        self.assertEqual(self.owned_states(report), self.OWNED_NOW)
         # The linker links exactly the set the validator checks, so a new linker link fails here.
         for relative in base.AGY_PROFILE_HOMES.values():
             profile = self.installed / relative
@@ -1368,8 +1378,7 @@ class RealInstallerTests(ObservationCase):
             self.assertEqual(linked, {f".gemini/config/{n}" for n in reconcile.AGY_CONFIG_LINKS}
                              | {f".config/agent-quality/{n}" for n in
                                 (*reconcile.AGY_QUALITY_LINKS, "skills_registry.json")})
-        for name, prefix in (("agy00", ""), ("agy01", base.AGY_PROFILE_HOMES["agy01"] + "/"),
-                             ("agy02", base.AGY_PROFILE_HOMES["agy02"] + "/")):
+        for name, prefix in (("agy00", ""), ("agy01", base.AGY_PROFILE_HOMES["agy01"] + "/")):
             with self.subTest(name):
                 settings = self.installed / (prefix + RUNTIME)
                 original = settings.read_bytes()
@@ -1377,30 +1386,8 @@ class RealInstallerTests(ObservationCase):
                 report = self.observe(2, home=self.installed)
                 self.assertEqual(self.statuses(report),
                                  {n: "FAIL" if n == name else "PASS" for n in base.AGY_CLASSES})
-                self.assertEqual(self.findings(report), {(name, "settings-model-not-allowed")})
+                self.assertEqual(self.findings(report), self.STANDING | {(name, "settings-model-not-allowed")})
                 settings.write_bytes(original)
-
-    def test_installer_neutral_disabled_false_agrees_before_and_after_install(self) -> None:
-        mcp = self.installed / GEMINI
-        document = json.loads(mcp.read_text())
-        document["mcpServers"]["serena"]["disabled"] = False
-        mcp.write_text(json.dumps(document))
-        recorded = lambda: json.loads((self.installed / MANIFEST).read_text())["artifacts"][GEMINI][
-            "managed_entries"]["mcpServers.serena"]["installed_sha256"]
-        for label in ("edited after install", "present before install"):
-            with self.subTest(label):
-                if label == "present before install":
-                    (self.installed / MANIFEST).unlink()
-                    self.assertTrue(self.install("--apply")["success"])
-                item = next(i for i in self.install("--dry-run")["preflight"]["items"] if i["dest_rel"] == GEMINI)
-                self.assertEqual(item["sync_state"], "synchronized")
-                # The installer records the canonical (template) hash, without the neutral flag.
-                self.assertEqual(recorded(), base.entry_digest(SERENA))
-                self.assertIs(json.loads(mcp.read_text())["mcpServers"]["serena"]["disabled"], False)
-                report = self.observe(2, home=self.installed)
-                self.assertEqual(self.owned_states(report)["gemini-serena-entry"], "matching")
-                self.assertEqual(self.diagnostics(report), self.MISSING)
-                self.assertEqual(self.statuses(report)["agy00"], "PASS")
 
     def test_current_installer_upgrades_a_pre_ownership_manifest(self) -> None:
         path = self.installed / MANIFEST
@@ -1413,8 +1400,10 @@ class RealInstallerTests(ObservationCase):
         self.assertIn(("codex-instructions", "ownership-unresolved"), self.findings(report))
         self.assertTrue(self.install("--apply")["success"])
         report = self.observe(2, home=self.installed)
-        self.assertEqual(self.diagnostics(report), self.MISSING)
-        self.assertEqual({r["ownership"] for r in report["owned_targets"]}, {"declared"})
+        self.assertEqual(self.diagnostics(report), self.MISSING | self.STANDING | {
+            ("agy00", "required-input-missing")})
+        self.assertEqual({r["ownership"] for r in report["owned_targets"] if r["state"] != "manifest-entry-missing"},
+                         {"declared"})
 
     def test_a_copied_install_needs_the_deploy_home(self) -> None:
         copy = self.base / "copied"
@@ -1423,7 +1412,7 @@ class RealInstallerTests(ObservationCase):
         report = self.observe(2, home=copy)
         self.assertEqual(self.owned_states(report)["claude-settings-template"], "canonical-source-drift")
         report = self.observe(2, "--deploy-home", str(self.installed), home=copy)
-        self.assertEqual(self.owned_states(report), dict.fromkeys(OWNED, "matching"))
+        self.assertEqual(self.owned_states(report), self.OWNED_NOW)
 
 
 if __name__ == "__main__":

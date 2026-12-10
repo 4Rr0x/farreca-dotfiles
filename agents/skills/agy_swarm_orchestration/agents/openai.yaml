@@ -1,0 +1,7 @@
+interface:
+  display_name: "AGY Swarm Orchestration"
+  short_description: "Manual-only Native AGY Swarm workflow for full Gemini 4 accounts"
+  default_prompt: "Use $agy_swarm_orchestration to plan and run a bounded AGY Swarm."
+
+policy:
+  allow_implicit_invocation: false

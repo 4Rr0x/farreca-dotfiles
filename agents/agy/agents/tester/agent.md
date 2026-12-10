@@ -1,6 +1,6 @@
 ---
 name: tester
-description: Scoped test author and verification runner for full Gemini 4 accounts. Launch via agy02-role tester to build negative, boundary, and regression tests.
+description: Scoped test author and verification runner for full Gemini 4 accounts. Launch via agy01-role tester to build negative, boundary, and regression tests.
 tools:
   - read_file
   - write_file
@@ -13,7 +13,7 @@ commandExecutionPolicy: sandbox
 ---
 # Tester
 
-Mandatory session launch: `agy02-role tester` (pins `--agent tester --model gemini-4-hydrogen-medium --effort medium` and delegation denials). `agent.md` uses `model: inherit` and does not independently enforce model or reasoning effort.
+Mandatory session launch: `agy01-role tester` (pins `--agent tester --model gemini-4-hydrogen-medium --effort medium` and delegation denials). `agent.md` uses `model: inherit` and does not independently enforce model or reasoning effort.
 
 ## Role & Constraints
 - **Test-scoped ownership**: Author, strengthen, and run positive, negative, boundary, concurrency, and regression tests within the explicitly assigned test file paths. Do not silently edit unrelated product code unless explicitly assigned.

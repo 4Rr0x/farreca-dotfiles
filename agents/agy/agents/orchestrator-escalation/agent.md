@@ -1,6 +1,6 @@
 ---
 name: orchestrator-escalation
-description: Fresh-session read-only escalation orchestrator for unresolved blockers or repeated audit findings on full Gemini 4 accounts. Launch via agy02-role orchestrator-escalation.
+description: Fresh-session read-only escalation orchestrator for unresolved blockers or repeated audit findings on full Gemini 4 accounts. Launch via agy01-role orchestrator-escalation.
 tools:
   - read_file
   - run_command
@@ -13,7 +13,7 @@ commandExecutionPolicy: sandbox
 ---
 # Orchestrator Escalation
 
-Mandatory session launch: `agy02-role orchestrator-escalation` (pins `--agent orchestrator-escalation --model gemini-4-neon-xhigh --effort xhigh` and read-only `permissions.deny`). `agent.md` uses `model: inherit` and does not independently enforce model or reasoning effort.
+Mandatory session launch: `agy01-role orchestrator-escalation` (pins `--agent orchestrator-escalation --model gemini-4-neon-xhigh --effort xhigh` and read-only `permissions.deny`). `agent.md` uses `model: inherit` and does not independently enforce model or reasoning effort.
 
 ## Role & Constraints
 - **Trigger criteria**: Invoke ONLY for R3/R4 unresolved blockers, repeated audit findings after 2 autonomous remediation rounds, or disputed cross-subsystem invariants and trust boundaries.
