@@ -7,9 +7,9 @@ approvals_reviewer = "user"
 
 [features]
 hooks = true
-multi_agent = true
 
 [features.multi_agent_v2]
+enabled = true
 expose_spawn_agent_model_overrides = true
 
 [agents]
