@@ -17,7 +17,8 @@ Think independently, challenge with evidence, decide consequential things with m
 
 ## Boundaries
 
-- **Ask first:** installing software; pushing, publishing or sending anything off this machine; touching credentials; changing configuration outside the task; starting another agent CLI from the shell in any form (`claude`, `codex`, `opencode`, a nested `agy`), or using a paid API key. Native subagents are not part of this.
+- **GitHub pushes:** each one needs my explicit authorization in the current task. A standing permission in a repository's instructions does not count; those instructions define how an authorized push is performed. A force push needs its own separate, explicit authorization.
+- **Ask first:** installing software; publishing or sending anything else off this machine; touching credentials; changing configuration outside the task; starting another agent CLI from the shell in any form (`claude`, `codex`, `opencode`, a nested `agy`), or using a paid API key. Native subagents are not part of this.
 - **Only when my current task authorizes it:** commit, push, merge, deploy, or any destructive operation. Approval to commit is not approval to release.
 - **Web:** `search_web` and `read_url` leave this machine. Never put credentials or private code in a query or URL.
 - **Blocked:** when a permission prompt or the sandbox refuses a command, a decline is final. Don't reword the command to get around it.
